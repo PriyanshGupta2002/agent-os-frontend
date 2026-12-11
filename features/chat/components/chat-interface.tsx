@@ -1,0 +1,568 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowUp,
+  Check,
+  Code2,
+  Copy,
+  MessageSquare,
+  Search,
+  Sparkles,
+  Workflow,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import {
+  conversationKeys,
+  useConversation,
+  useCreateConversation,
+} from "@/features/conversations/hooks/use-conversations";
+import {
+  getConversationMessages,
+} from "@/features/conversations/api/conversations.api";
+import type { ConversationMessage } from "@/features/conversations/types/conversations.types";
+import {
+  messageKeys,
+  useConversationMessages,
+} from "../hooks/use-messages";
+import { useChatRuntime } from "../contexts/chat-runtime-context";
+import { MessageContent } from "./message-content";
+import { AgentActivityTimeline } from "./agent-activity-timeline";
+
+const suggestions = [
+  {
+    title: "Research a topic",
+    description: "Explore a topic and create a detailed research report.",
+    prompt:
+      "Research the latest developments in Agentic AI and prepare a detailed report.",
+    icon: Search,
+  },
+  {
+    title: "Build something",
+    description: "Help me design and build a software solution.",
+    prompt: "Help me design and build a production-ready software application.",
+    icon: Code2,
+  },
+  {
+    title: "Automate a workflow",
+    description: "Create an intelligent workflow using multiple AI agents.",
+    prompt: "Help me automate a business workflow using multiple AI agents.",
+    icon: Workflow,
+  },
+  {
+    title: "Start a conversation",
+    description: "Ask a question or brainstorm a new idea.",
+    prompt:
+      "I want to brainstorm a new idea. Help me explore some possibilities.",
+    icon: MessageSquare,
+  },
+];
+
+interface ChatInterfaceProps {
+  conversationId?: string;
+}
+
+export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
+  const [input, setInput] = useState("");
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const runtime = useChatRuntime();
+  const selectConversation = runtime.run.selectConversation;
+  const setConversationTitle = runtime.setConversationTitle;
+  const reconcilePendingUserMessages = runtime.reconcilePendingUserMessages;
+  const createConversationMutation = useCreateConversation();
+  const {
+    data: messageHistory,
+    isPending: isMessagesPending,
+    isError: isMessagesError,
+  } = useConversationMessages(conversationId);
+  const {
+    data: conversation,
+    isPending: isConversationPending,
+    isError: isConversationError,
+  } = useConversation(conversationId ?? "");
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const copiedResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  const viewedConversationId =
+    conversationId ?? runtime.run.selectedConversationId;
+  const historyMessages = messageHistory?.messages ?? [];
+  const pendingMessages = runtime.pendingUserMessages.filter(
+    (message) => message.conversationId === viewedConversationId,
+  );
+  const streamedMessages = runtime.run.state.conversationId === viewedConversationId
+    ? runtime.run.state.messages
+    : [];
+  const messages = [
+    ...historyMessages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      content: message.content,
+    })),
+    ...pendingMessages.map((message) => ({
+      id: message.id,
+      role: "user" as const,
+      content: message.content,
+    })),
+    ...streamedMessages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      content: message.content,
+    })),
+  ];
+  const lastMessageContent = messages.at(-1)?.content;
+
+  const isActiveRun =
+    runtime.run.state.conversationId === viewedConversationId &&
+    (runtime.run.state.status === "starting" ||
+      runtime.run.state.status === "streaming");
+
+  useEffect(() => {
+    selectConversation(conversationId);
+  }, [conversationId, selectConversation]);
+
+  useEffect(() => {
+    setConversationTitle(conversationId ? conversation?.title ?? null : null);
+  }, [conversationId, conversation?.title, setConversationTitle]);
+
+  useEffect(() => {
+    if (conversationId && messageHistory?.messages) {
+      reconcilePendingUserMessages(
+        conversationId,
+        messageHistory.messages,
+      );
+    }
+  }, [
+    conversationId,
+    messageHistory?.messages,
+    reconcilePendingUserMessages,
+  ]);
+
+  useEffect(() => {
+    shouldAutoScrollRef.current = true;
+  }, [conversationId]);
+
+  useEffect(
+    () => () => {
+      if (copiedResetTimeoutRef.current) {
+        clearTimeout(copiedResetTimeoutRef.current);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container || !shouldAutoScrollRef.current) return;
+
+    const frame = requestAnimationFrame(() => {
+      container.scrollTop = container.scrollHeight;
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [conversationId, messages.length, lastMessageContent]);
+
+  async function refreshHistory(threadId: string): Promise<ConversationMessage[]> {
+    const history = await queryClient.fetchQuery({
+      queryKey: messageKeys.all(threadId),
+      queryFn: () => getConversationMessages(threadId),
+      staleTime: 0,
+    });
+
+    reconcilePendingUserMessages(threadId, history.messages);
+    return history.messages;
+  }
+
+  async function handleSend() {
+    const content = input.trim();
+    if (
+      !content ||
+      createConversationMutation.isPending ||
+      isActiveRun ||
+      (conversationId && isMessagesPending)
+    ) {
+      return;
+    }
+
+    setInput("");
+    let targetConversationId = conversationId;
+    let completion:
+      | Awaited<ReturnType<typeof runtime.run.start>>
+      | null = null;
+
+    try {
+      if (!targetConversationId) {
+        const created = await createConversationMutation.mutateAsync({
+          title: content.slice(0, 60),
+        });
+        targetConversationId = created.id;
+        selectConversation(targetConversationId);
+        setConversationTitle(created.title);
+        router.replace(`/chat/${targetConversationId}`);
+      } else {
+        selectConversation(targetConversationId);
+      }
+
+      const baselineCount =
+        targetConversationId === conversationId
+          ? historyMessages.filter(
+              (message) => message.role === "user" && message.content === content,
+            ).length
+          : 0;
+      runtime.addPendingUserMessage(
+        targetConversationId,
+        content,
+        baselineCount,
+      );
+
+      completion = await runtime.run.start(targetConversationId, content);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Failed to send message.",
+      );
+    }
+
+    if (targetConversationId) {
+      try {
+        await refreshHistory(targetConversationId);
+        await queryClient.invalidateQueries({
+          queryKey: conversationKeys.all,
+        });
+      } catch (refreshError) {
+        toast.error(
+          refreshError instanceof Error
+            ? `Could not refresh conversation history: ${refreshError.message}`
+            : "Could not refresh conversation history.",
+        );
+      }
+    }
+
+    if (completion?.status === "completed") {
+      runtime.run.clearMessagesForRun(completion.runId);
+    }
+  }
+
+  async function handleCancelRun() {
+    try {
+      await runtime.run.cancelActiveRun();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not interrupt the run.",
+      );
+    }
+  }
+
+  async function handleCopyMessage(messageId: string, content: string) {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMessageId(messageId);
+      if (copiedResetTimeoutRef.current) {
+        clearTimeout(copiedResetTimeoutRef.current);
+      }
+      copiedResetTimeoutRef.current = setTimeout(() => {
+        setCopiedMessageId((currentId) =>
+          currentId === messageId ? null : currentId,
+        );
+        copiedResetTimeoutRef.current = null;
+      }, 1500);
+      toast.success("Message copied.");
+    } catch {
+      toast.error("Could not copy message.");
+    }
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  }
+
+  function handleMessagesScroll() {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+
+    shouldAutoScrollRef.current =
+      container.scrollHeight - container.scrollTop - container.clientHeight < 96;
+  }
+
+  const runState =
+    runtime.run.state.conversationId === viewedConversationId
+      ? runtime.run.state
+      : null;
+  const streamingAssistantMessageId =
+    runState?.status === "streaming" && runState.runId
+      ? runState.messages
+          .filter(
+            (message) =>
+              message.role === "assistant" &&
+              message.runId === runState.runId,
+          )
+          .at(-1)?.id
+      : undefined;
+  const currentRunAssistantMessageId = runState?.runId
+    ? runState.messages
+        .filter(
+          (message) =>
+            message.role === "assistant" &&
+            message.runId === runState.runId,
+        )
+        .at(-1)?.id
+    : undefined;
+  const lastAssistantMessageId =
+    runState?.status === "completed"
+      ? [...messages].reverse().find((message) => message.role === "assistant")
+          ?.id
+      : undefined;
+  const activityMessageId =
+    currentRunAssistantMessageId ?? lastAssistantMessageId;
+  const shouldShowActivity =
+    runState &&
+    (runState.activities.length > 0 ||
+      runState.status === "starting" ||
+      runState.status === "streaming" ||
+      runState.status === "completed" ||
+      runState.status === "failed" ||
+      runState.status === "interrupted");
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        ref={messagesContainerRef}
+        onScroll={handleMessagesScroll}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        {conversationId &&
+          (isMessagesPending || isConversationPending) && (
+            <div className="py-6 text-center text-sm text-muted-foreground">
+              Loading conversation...
+            </div>
+          )}
+
+        {conversationId && (isMessagesError || isConversationError) && (
+          <div
+            className="py-6 text-center text-sm text-destructive"
+            role="alert"
+          >
+            Failed to load conversation. Please retry.
+          </div>
+        )}
+
+        {messages.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
+            <div className="mb-6 flex size-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
+              <Sparkles className="size-7" />
+            </div>
+
+            <h1 className="text-2xl font-semibold tracking-tight">
+              Where should we start?
+            </h1>
+
+            <p className="mt-2 max-w-md text-center text-sm text-muted-foreground">
+              Your intelligent workspace is ready. Ask a question, explore an
+              idea, or let your AI agents handle a task.
+            </p>
+
+            <div className="mt-10 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+              {suggestions.map((item) => (
+                <button
+                  key={item.title}
+                  type="button"
+                  onClick={() => setInput(item.prompt)}
+                  className="flex gap-3 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:bg-accent"
+                >
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                    <item.icon className="size-4" />
+                  </div>
+
+                  <div>
+                    <p className="text-sm font-medium">{item.title}</p>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {item.description}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6">
+            {messages.map((message) => {
+              const isCopied = copiedMessageId === message.id;
+              return (
+                <div
+                  key={message.id}
+                  className={`flex gap-3 ${
+                    message.role === "user" ? "justify-end" : "justify-start"
+                  }`}
+                >
+                  {message.role === "assistant" && (
+                    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                      <Sparkles className="size-4" />
+                    </div>
+                  )}
+
+                  <div
+                    className={`max-w-[80%] ${
+                      message.role === "user"
+                        ? "rounded-2xl bg-primary px-4 py-3 text-primary-foreground"
+                        : "flex-1 py-1 text-foreground"
+                    }`}
+                  >
+                    {message.role === "assistant" && (
+                      <div className="mb-2">
+                        <p className="text-sm font-semibold">AgentOS</p>
+                      </div>
+                    )}
+
+                    {message.role === "assistant" ? (
+                      <>
+                        <MessageContent content={message.content} />
+                        {message.id === streamingAssistantMessageId && (
+                          <span
+                            className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-current align-[-0.2em]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="mt-2 flex justify-end">
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            className="group cursor-pointer transition-transform duration-150 active:scale-90"
+                            onClick={() =>
+                              void handleCopyMessage(
+                                message.id,
+                                message.content,
+                              )
+                            }
+                            aria-label={
+                              isCopied
+                                ? "Assistant message copied"
+                                : "Copy assistant message"
+                            }
+                            title={isCopied ? "Copied" : "Copy message"}
+                          >
+                            {isCopied ? (
+                              <Check className="size-4 animate-pulse text-emerald-600" />
+                            ) : (
+                              <Copy className="size-4 transition-transform duration-150 group-hover:scale-110" />
+                            )}
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="whitespace-pre-wrap text-sm leading-7">
+                        {message.content}
+                      </p>
+                    )}
+                    {message.role === "assistant" &&
+                      message.id === activityMessageId &&
+                      shouldShowActivity &&
+                      runState && (
+                        <div className="mt-1 w-fit max-w-full">
+                          <AgentActivityTimeline
+                            key={`${runState.conversationId}:${runState.runId ?? "starting"}`}
+                            activities={runState.activities}
+                            status={runState.status}
+                            cancelRequested={runState.cancelRequested}
+                          />
+                        </div>
+                      )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {shouldShowActivity && runState && !activityMessageId && (
+              <div className="flex justify-start gap-3">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                  <Sparkles className="size-4" />
+                </div>
+                <div className="min-w-0 flex-1 py-1 text-foreground">
+                  <p className="mb-2 text-sm font-semibold">AgentOS</p>
+                  <AgentActivityTimeline
+                    key={`${runState.conversationId}:${runState.runId ?? "starting"}`}
+                    activities={runState.activities}
+                    status={runState.status}
+                    cancelRequested={runState.cancelRequested}
+                  />
+                </div>
+              </div>
+            )}
+
+            {runState?.status === "failed" && runState.error && (
+              <p className="text-sm text-destructive" role="alert">
+                AgentOS run failed: {runState.error}
+              </p>
+            )}
+
+            {runState?.status === "interrupted" && (
+              <p className="text-sm text-muted-foreground" role="status">
+                AgentOS run interrupted.
+              </p>
+            )}
+
+          </div>
+        )}
+      </div>
+
+      <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-6">
+        <div className="rounded-2xl border border-border bg-card p-3 shadow-sm">
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Message AgentOS..."
+            rows={2}
+            className="w-full resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground"
+            aria-label="Message AgentOS"
+          />
+
+          <div className="flex items-center justify-between">
+            <Button variant="ghost" size="icon" disabled>
+              <span className="text-lg">+</span>
+            </Button>
+
+            <div className="flex items-center gap-2">
+              {isActiveRun && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleCancelRun()}
+                  disabled={runtime.run.state.cancelRequested}
+                >
+                  {runtime.run.state.cancelRequested ? "Stopping..." : "Stop"}
+                </Button>
+              )}
+              <Button
+                size="icon"
+                onClick={() => void handleSend()}
+                disabled={
+                  !input.trim() ||
+                  createConversationMutation.isPending ||
+                  isActiveRun ||
+                  Boolean(conversationId && isMessagesPending)
+                }
+                aria-label="Send message"
+              >
+                <ArrowUp className="size-4" />
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <p className="mt-3 text-center text-xs text-muted-foreground">
+          AI can make mistakes. Review important information.
+        </p>
+      </div>
+    </div>
+  );
+};
