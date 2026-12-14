@@ -61,7 +61,14 @@ export function RegisterForm() {
       },
       {
         onSuccess: () => {
-          router.replace("/login");
+          const callbackUrl = new URLSearchParams(
+            window.location.search,
+          ).get("callbackUrl");
+          const loginUrl = new URL("/login", window.location.origin);
+          if (callbackUrl) {
+            loginUrl.searchParams.set("callbackUrl", callbackUrl);
+          }
+          router.replace(`${loginUrl.pathname}${loginUrl.search}`);
         },
       },
     );

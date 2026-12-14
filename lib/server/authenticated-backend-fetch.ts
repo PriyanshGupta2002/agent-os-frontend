@@ -2,9 +2,10 @@ import "server-only";
 
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-
-export const ACCESS_TOKEN_COOKIE = "agentos_access_token";
-export const REFRESH_TOKEN_COOKIE = "agentos_refresh_token";
+import {
+  ACCESS_TOKEN_COOKIE,
+  REFRESH_TOKEN_COOKIE,
+} from "@/lib/auth/cookies";
 
 const cookieOptions = {
   httpOnly: true,

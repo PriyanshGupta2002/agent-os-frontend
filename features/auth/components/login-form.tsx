@@ -44,7 +44,25 @@ export function LoginForm() {
   const onSubmit = (values: LoginFormValues) => {
     login.mutate(values, {
       onSuccess: () => {
-        router.replace("/dashboard");
+        const requestedCallback = new URLSearchParams(
+          window.location.search,
+        ).get("callbackUrl");
+        let destination = "/dashboard";
+
+        if (
+          requestedCallback?.startsWith("/") &&
+          !requestedCallback.startsWith("//")
+        ) {
+          const callbackUrl = new URL(
+            requestedCallback,
+            window.location.origin,
+          );
+          if (callbackUrl.origin === window.location.origin) {
+            destination = `${callbackUrl.pathname}${callbackUrl.search}${callbackUrl.hash}`;
+          }
+        }
+
+        router.replace(destination);
         router.refresh();
       },
     });
@@ -110,6 +128,15 @@ export function LoginForm() {
         Don&apos;t have an account?{" "}
         <Link
           href="/register"
+          onClick={(event) => {
+            const callbackUrl = new URLSearchParams(
+              window.location.search,
+            ).get("callbackUrl");
+            if (callbackUrl) {
+              event.preventDefault();
+              router.push(`/register?callbackUrl=${encodeURIComponent(callbackUrl)}`);
+            }
+          }}
           className="font-medium text-primary hover:underline"
         >
           Create account
