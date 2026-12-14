@@ -79,6 +79,26 @@ export function getProtocolEventIdentity(
   return undefined;
 }
 
+export function shouldApplyProtocolEvent(
+  event: AgentProtocolEvent,
+  frame: SseFrame,
+  lastEventSeq: number | null,
+  seenEvents: Set<string>,
+): boolean {
+  const identity = getProtocolEventIdentity(event, frame);
+  if (identity && seenEvents.has(identity)) return false;
+  if (
+    typeof event.seq === "number" &&
+    lastEventSeq !== null &&
+    event.seq <= lastEventSeq
+  ) {
+    if (identity) seenEvents.add(identity);
+    return false;
+  }
+  if (identity) seenEvents.add(identity);
+  return true;
+}
+
 interface AgentEventResult {
   state: AgentRunState;
   activeMessageId: string | null;
@@ -94,6 +114,7 @@ export function createInitialAgentRunState(
   return {
     conversationId,
     runId: null,
+    lastEventSeq: null,
     status: "idle",
     error: null,
     cancelRequested: false,
@@ -110,10 +131,12 @@ export function startAgentRunState(
     ...state,
     conversationId,
     runId: null,
+    lastEventSeq: null,
     status: "starting",
     error: null,
     cancelRequested: false,
     activities: [],
+    messages: [],
   };
 }
 

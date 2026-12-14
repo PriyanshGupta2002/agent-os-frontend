@@ -98,9 +98,17 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
   const pendingMessages = runtime.pendingUserMessages.filter(
     (message) => message.conversationId === viewedConversationId,
   );
-  const streamedMessages = runtime.run.state.conversationId === viewedConversationId
-    ? runtime.run.state.messages
-    : [];
+  const streamedMessages =
+    runtime.run.state.conversationId === viewedConversationId
+      ? runtime.run.state.messages.filter(
+          (streamedMessage) =>
+            !historyMessages.some(
+              (historyMessage) =>
+                historyMessage.role === "assistant" &&
+                historyMessage.content === streamedMessage.content,
+            ),
+        )
+      : [];
   const messages = [
     ...historyMessages.map((message) => ({
       id: message.id,
@@ -194,9 +202,6 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
 
     setInput("");
     let targetConversationId = conversationId;
-    let completion:
-      | Awaited<ReturnType<typeof runtime.run.start>>
-      | null = null;
 
     try {
       if (!targetConversationId) {
@@ -223,7 +228,7 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
         baselineCount,
       );
 
-      completion = await runtime.run.start(targetConversationId, content);
+      await runtime.run.start(targetConversationId, content);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Failed to send message.",
@@ -245,9 +250,6 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
       }
     }
 
-    if (completion?.status === "completed") {
-      runtime.run.clearMessagesForRun(completion.runId);
-    }
   }
 
   async function handleCancelRun() {

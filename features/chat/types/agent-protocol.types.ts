@@ -40,6 +40,7 @@ export interface AgentActivity {
 export interface AgentRunState {
   conversationId: string | null;
   runId: string | null;
+  lastEventSeq: number | null;
   status: AgentRunStatus;
   error: string | null;
   cancelRequested: boolean;

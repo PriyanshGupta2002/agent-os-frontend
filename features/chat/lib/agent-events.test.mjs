@@ -5,8 +5,14 @@ import {
   applyAgentProtocolEvent,
   createInitialAgentRunState,
   parseAgentProtocolFrame,
+  shouldApplyProtocolEvent,
   startAgentRunState,
 } from "./agent-events.ts";
+import {
+  getConversationRunState,
+  getLatestConversationRun,
+  updateConversationRunState,
+} from "./agent-run-state.ts";
 import {
   formatActivityHistoryLabel,
   getCurrentActivityStatus,
@@ -253,4 +259,157 @@ test("formats live tool activity and run terminal states compactly", () => {
     getCurrentActivityStatus([], "completed", false),
     "Completed · 0 tools",
   );
+});
+
+test("switching conversations preserves each run state without mixing messages", () => {
+  let states = {};
+  states = updateConversationRunState(
+    states,
+    "chat-a",
+    createInitialAgentRunState("chat-a"),
+    (state) => ({
+      ...state,
+      runId: "run-a",
+      status: "streaming",
+      messages: [
+        {
+          id: "partial-a",
+          runId: "run-a",
+          role: "assistant",
+          blocks: { 0: "Partial response" },
+          content: "Partial response",
+        },
+      ],
+    }),
+  );
+  states = updateConversationRunState(
+    states,
+    "chat-b",
+    createInitialAgentRunState("chat-b"),
+    (state) => ({
+      ...state,
+      runId: "run-b",
+      status: "completed",
+    }),
+  );
+
+  assert.equal(getConversationRunState(states, "chat-b").messages.length, 0);
+  assert.equal(
+    getConversationRunState(states, "chat-a").messages[0].content,
+    "Partial response",
+  );
+  assert.equal(getConversationRunState(states, "chat-a").runId, "run-a");
+});
+
+test("recovers the latest conversation run and its completed activity state", () => {
+  const runs = [
+    {
+      id: "run-b",
+      conversation_id: "chat-b",
+      conversation_title: "B",
+      status: "running",
+      created_at: "2025-01-03T00:00:00.000Z",
+      started_at: null,
+      finished_at: null,
+      error: null,
+    },
+    {
+      id: "run-a-old",
+      conversation_id: "chat-a",
+      conversation_title: "A",
+      status: "completed",
+      created_at: "2025-01-01T00:00:00.000Z",
+      started_at: null,
+      finished_at: null,
+      error: null,
+    },
+    {
+      id: "run-a",
+      conversation_id: "chat-a",
+      conversation_title: "A",
+      status: "completed",
+      created_at: "2025-01-02T00:00:00.000Z",
+      started_at: null,
+      finished_at: null,
+      error: null,
+    },
+  ];
+  assert.equal(getLatestConversationRun(runs, "chat-a")?.id, "run-a");
+
+  let state = createInitialAgentRunState("chat-a");
+  let activeMessageId = null;
+  for (const [method, data] of [
+    ["activity", { type: "tool_start", run_id: "run-a", tool_call_id: "call-a", tool_name: "search" }],
+    ["activity", { type: "tool_end", run_id: "run-a", tool_call_id: "call-a", tool_name: "search" }],
+    ["messages", { event: "message-start", role: "assistant", id: "answer-a" }],
+    ["messages", { event: "content-block-delta", index: 0, delta: { type: "text-delta", text: "Final answer" } }],
+    ["lifecycle", { event: "completed" }],
+  ]) {
+    const result = applyAgentProtocolEvent(
+      state,
+      parseAgentProtocolFrame(frame(method, data)),
+      "run-a",
+      activeMessageId,
+    );
+    state = result.state;
+    activeMessageId = result.activeMessageId;
+  }
+
+  assert.equal(state.messages[0].content, "Final answer");
+  assert.equal(state.activities[0].status, "completed");
+  assert.equal(state.status, "completed");
+});
+
+test("replayed SSE events are deduplicated by sequence or event ID", () => {
+  const seenEvents = new Set();
+  const eventFrame = {
+    id: "event-1",
+    data: JSON.stringify({
+      type: "event",
+      eventId: "event-1",
+      seq: 4,
+      method: "messages",
+      params: { namespace: [], data: { event: "content-block-delta" } },
+    }),
+  };
+  const event = parseAgentProtocolFrame(eventFrame);
+
+  assert.equal(shouldApplyProtocolEvent(event, eventFrame, null, seenEvents), true);
+  assert.equal(shouldApplyProtocolEvent(event, eventFrame, 4, seenEvents), false);
+
+  const earlier = parseAgentProtocolFrame({
+    ...eventFrame,
+    id: "event-0",
+    data: JSON.stringify({
+      ...JSON.parse(eventFrame.data),
+      eventId: "event-0",
+      seq: 3,
+    }),
+  });
+  assert.equal(
+    shouldApplyProtocolEvent(earlier, { ...eventFrame, id: "event-0" }, 4, seenEvents),
+    false,
+  );
+});
+
+test("failed and interrupted event replays restore their terminal states", () => {
+  for (const [event, expected] of [
+    ["failed", "failed"],
+    ["interrupted", "interrupted"],
+  ]) {
+    const state = createInitialAgentRunState("chat-a");
+    const result = applyAgentProtocolEvent(
+      state,
+      parseAgentProtocolFrame(
+        frame("lifecycle", {
+          event,
+          ...(event === "failed" ? { error: "Tool failed" } : {}),
+        }),
+      ),
+      "run-a",
+      null,
+    );
+    assert.equal(result.state.status, expected);
+    if (expected === "failed") assert.equal(result.state.error, "Tool failed");
+  }
 });

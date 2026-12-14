@@ -3,14 +3,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { getRecentRuns } from "@/features/runs/api/runs.api";
+import type { RecentRun, RunStatus } from "@/features/runs/types/runs.types";
 import { cancelRun, startRun } from "../api/agent-protocol.api";
 import {
   applyAgentProtocolEvent,
   createInitialAgentRunState,
-  getProtocolEventIdentity,
   parseAgentProtocolFrame,
+  shouldApplyProtocolEvent,
   startAgentRunState,
 } from "../lib/agent-events";
+import {
+  getConversationRunState,
+  getLatestConversationRun,
+  updateConversationRunState,
+} from "../lib/agent-run-state";
 import { readSseFrames } from "../lib/sse";
 import type {
   AgentRunState,
@@ -22,345 +29,65 @@ export interface RunCompletion {
   status: "completed" | "interrupted";
 }
 
-interface DeferredCancellation {
-  resolve: () => void;
-  reject: (error: Error) => void;
+interface RunSession {
+  threadId: string;
+  runId: string | null;
+  controller: AbortController;
+  seenEvents: Set<string>;
+  activeMessageId: string | null;
+  cancelWhenStarted: boolean;
 }
 
 function isActiveStatus(status: AgentRunStatus): boolean {
   return status === "starting" || status === "streaming";
 }
 
+function isTerminalStatus(
+  status: AgentRunStatus,
+): status is "completed" | "failed" | "interrupted" {
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "interrupted"
+  );
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "The agent run failed.";
 }
 
-export function useAgentRun() {
-  const [state, setState] = useState(createInitialAgentRunState);
-  const [selectedConversationId, setSelectedConversationId] = useState<
-    string | undefined
-  >();
-  const stateRef = useRef(state);
-  const selectedConversationRef = useRef<string | undefined>(undefined);
-  const controllerRef = useRef<AbortController | null>(null);
-  const activeThreadIdRef = useRef<string | null>(null);
-  const activeRunIdRef = useRef<string | null>(null);
-  const cancelWhenStartedRef = useRef(false);
-  const deferredCancellationRef = useRef<DeferredCancellation | null>(null);
-  const generationRef = useRef(0);
+function protocolStatus(status: RunStatus): AgentRunStatus {
+  switch (status) {
+    case "pending":
+      return "starting";
+    case "running":
+      return "streaming";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "cancelled":
+      return "interrupted";
+  }
+}
 
-  const updateState = useCallback(
-    (update: (current: AgentRunState) => AgentRunState) => {
-      const nextState = update(stateRef.current);
-      stateRef.current = nextState;
-      setState(nextState);
-      return nextState;
-    },
-    [],
-  );
-
-  const closeActiveRun = useCallback((requestCancellation: boolean) => {
-    const threadId = activeThreadIdRef.current;
-    const runId = activeRunIdRef.current;
-    const currentState = stateRef.current;
-    const controller = controllerRef.current;
-    const pendingStart =
-      threadId !== null && runId === null && controller !== null;
-
-    generationRef.current += 1;
-
-    if (
-      requestCancellation &&
-      threadId &&
-      runId &&
-      isActiveStatus(currentState.status) &&
-      !currentState.cancelRequested
-    ) {
-      void cancelRun(threadId, runId).catch((error: unknown) => {
-        toast.error(`Could not interrupt the previous run: ${errorMessage(error)}`);
-      });
-    }
-    cancelWhenStartedRef.current = false;
-    deferredCancellationRef.current?.reject(
-      new Error("The conversation changed before the run could be interrupted."),
-    );
-    deferredCancellationRef.current = null;
-
-    if (!pendingStart) {
-      controller?.abort();
-      if (controllerRef.current === controller) controllerRef.current = null;
-      activeThreadIdRef.current = null;
-      activeRunIdRef.current = null;
-    }
-  }, []);
-
-  const selectConversation = useCallback(
-    (conversationId?: string) => {
-      if (selectedConversationRef.current === conversationId) return;
-
-      closeActiveRun(true);
-      selectedConversationRef.current = conversationId;
-      setSelectedConversationId(conversationId);
-      updateState(() => createInitialAgentRunState(conversationId ?? null));
-    },
-    [closeActiveRun, updateState],
-  );
-
-  useEffect(
-    () => () => {
-      closeActiveRun(true);
-    },
-    [closeActiveRun],
-  );
-
-  const start = useCallback(
-    async (
-      threadId: string,
-      message: string,
-    ): Promise<RunCompletion | null> => {
-      if (
-        activeThreadIdRef.current &&
-        isActiveStatus(stateRef.current.status)
-      ) {
-        throw new Error("An agent run is already active.");
-      }
-
-      if (selectedConversationRef.current !== threadId) {
-        selectConversation(threadId);
-      }
-
-      const controller = new AbortController();
-      const generation = generationRef.current + 1;
-      generationRef.current = generation;
-      cancelWhenStartedRef.current = false;
-      controllerRef.current = controller;
-      activeThreadIdRef.current = threadId;
-      activeRunIdRef.current = null;
-      updateState((current) => startAgentRunState(current, threadId));
-
-      let runId: string | null = null;
-      let terminalStatus: "completed" | "failed" | "interrupted" | null = null;
-
-      try {
-        const runResponse = await startRun(threadId, message, controller.signal);
-        runId = runResponse.result.runId;
-
-        if (generation !== generationRef.current) {
-          cancelWhenStartedRef.current = false;
-          await cancelRun(threadId, runId).catch((error: unknown) => {
-            toast.error(`Could not interrupt the previous run: ${errorMessage(error)}`);
-          });
-          return null;
-        }
-
-        activeRunIdRef.current = runId;
-        if (cancelWhenStartedRef.current) {
-          cancelWhenStartedRef.current = false;
-          const deferredCancellation = deferredCancellationRef.current;
-          try {
-            await cancelRun(threadId, runId);
-            deferredCancellation?.resolve();
-          } catch (error) {
-            updateState((current) => ({
-              ...current,
-              cancelRequested: false,
-              error: errorMessage(error),
-            }));
-            deferredCancellation?.reject(
-              error instanceof Error ? error : new Error(errorMessage(error)),
-            );
-          } finally {
-            if (deferredCancellationRef.current === deferredCancellation) {
-              deferredCancellationRef.current = null;
-            }
-          }
-        }
-
-        if (generation !== generationRef.current) return null;
-
-        updateState((current) => ({
-          ...current,
-          runId,
-          status: "streaming",
-        }));
-
-        const response = await fetch(
-          `/api/agent-protocol/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/events?since=0`,
-          {
-            headers: { Accept: "text/event-stream" },
-            cache: "no-store",
-            signal: controller.signal,
-          },
-        );
-
-        if (!response.ok) {
-          throw await responseError(response);
-        }
-
-        const contentType = response.headers.get("content-type");
-        if (
-          contentType &&
-          !contentType.toLowerCase().includes("text/event-stream")
-        ) {
-          throw new Error(
-            `AgentOS returned an unexpected event stream content type: ${contentType}`,
-          );
-        }
-
-        if (!response.body) {
-          throw new Error("AgentOS returned an empty event stream.");
-        }
-
-        const seenEvents = new Set<string>();
-        let activeMessageId: string | null = null;
-
-        for await (const frame of readSseFrames(response.body)) {
-          if (generation !== generationRef.current) return null;
-
-          const event = parseAgentProtocolFrame(frame);
-          const identity = getProtocolEventIdentity(event, frame);
-          if (identity && seenEvents.has(identity)) continue;
-          if (identity) seenEvents.add(identity);
-
-          const result = applyAgentProtocolEvent(
-            stateRef.current,
-            event,
-            runId,
-            activeMessageId,
-          );
-          activeMessageId = result.activeMessageId;
-          updateState(() => result.state);
-
-          if (result.terminalStatus) {
-            terminalStatus = result.terminalStatus;
-            break;
-          }
-        }
-
-        if (generation !== generationRef.current) return null;
-        if (!terminalStatus) {
-          throw new Error(
-            "The event stream ended before AgentOS reported a terminal run status.",
-          );
-        }
-
-        if (terminalStatus === "failed") {
-          throw new Error(
-            stateRef.current.error ?? "The agent run failed.",
-          );
-        }
-
-        return { runId, status: terminalStatus };
-      } catch (error) {
-        if (controller.signal.aborted || generation !== generationRef.current) {
-          return null;
-        }
-
-        deferredCancellationRef.current?.reject(
-          error instanceof Error ? error : new Error(errorMessage(error)),
-        );
-        deferredCancellationRef.current = null;
-        cancelWhenStartedRef.current = false;
-
-        if (runId && !terminalStatus && !stateRef.current.cancelRequested) {
-          updateState((current) => ({ ...current, cancelRequested: true }));
-          try {
-            await cancelRun(threadId, runId);
-          } catch (cancelError) {
-            toast.error(
-              `Could not stop the run after the stream failed: ${errorMessage(cancelError)}`,
-            );
-          }
-        }
-
-        if (controller.signal.aborted || generation !== generationRef.current) {
-          return null;
-        }
-
-        const messageText = errorMessage(error);
-        updateState((current) => ({
-          ...current,
-          runId,
-          status: "failed",
-          error: messageText,
-          cancelRequested: false,
-        }));
-        throw error instanceof Error ? error : new Error(messageText);
-      } finally {
-        controller.abort();
-        if (controllerRef.current === controller) {
-          controllerRef.current = null;
-          activeThreadIdRef.current = null;
-          activeRunIdRef.current = null;
-        }
-        if (generation === generationRef.current) {
-          cancelWhenStartedRef.current = false;
-        }
-      }
-    },
-    [selectConversation, updateState],
-  );
-
-  const cancelActiveRun = useCallback(async () => {
-    const threadId = activeThreadIdRef.current;
-    const runId = activeRunIdRef.current;
-    const currentState = stateRef.current;
-
-    if (
-      !threadId ||
-      !isActiveStatus(currentState.status) ||
-      currentState.cancelRequested
-    ) {
-      return false;
+function waitForRetry(delay: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+      return;
     }
 
-    updateState((current) => ({ ...current, cancelRequested: true }));
-
-    if (!runId) {
-      cancelWhenStartedRef.current = true;
-      return new Promise<boolean>((resolve, reject) => {
-        deferredCancellationRef.current = {
-          resolve: () => resolve(true),
-          reject,
-        };
-      });
-    }
-
-    try {
-      await cancelRun(threadId, runId);
-      return true;
-    } catch (error) {
-      updateState((current) =>
-        isActiveStatus(current.status)
-          ? {
-              ...current,
-              cancelRequested: false,
-              error: errorMessage(error),
-            }
-          : current,
-      );
-      throw error;
-    }
-  }, [updateState]);
-
-  const clearMessagesForRun = useCallback(
-    (runId: string) => {
-      updateState((current) => ({
-        ...current,
-        messages: current.messages.filter((message) => message.runId !== runId),
-      }));
-    },
-    [updateState],
-  );
-
-  return {
-    state,
-    selectedConversationId,
-    selectConversation,
-    start,
-    cancelActiveRun,
-    clearMessagesForRun,
-  };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delay);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 async function responseError(response: Response): Promise<Error> {
@@ -389,4 +116,446 @@ async function responseError(response: Response): Promise<Error> {
     }
   }
   return new Error(`Could not connect to AgentOS (HTTP ${response.status}).`);
+}
+
+export function useAgentRun() {
+  const [statesByConversation, setStatesByConversation] = useState<
+    Record<string, AgentRunState>
+  >({});
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    string | undefined
+  >();
+  const statesRef = useRef(statesByConversation);
+  const selectedConversationRef = useRef<string | undefined>(undefined);
+  const sessionsRef = useRef(new Map<string, RunSession>());
+  const restoringRef = useRef(new Set<string>());
+  const seenEventsByRunRef = useRef(new Map<string, Set<string>>());
+
+  const updateState = useCallback(
+    (
+      conversationId: string,
+      update: (current: AgentRunState) => AgentRunState,
+    ) => {
+      const nextStates = updateConversationRunState(
+        statesRef.current,
+        conversationId,
+        createInitialAgentRunState(conversationId),
+        update,
+      );
+      statesRef.current = nextStates;
+      setStatesByConversation(nextStates);
+      return nextStates[conversationId];
+    },
+    [],
+  );
+
+  const consumeRunEvents = useCallback(
+    async (
+      session: RunSession,
+      runId: string,
+      persistedStatus?: AgentRunStatus,
+    ): Promise<AgentRunStatus | null> => {
+      let lastError: Error | null = null;
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (session.controller.signal.aborted) return null;
+
+        try {
+          const current = statesRef.current[session.threadId];
+          const since = current?.lastEventSeq ?? 0;
+          const response = await fetch(
+            `/api/agent-protocol/threads/${encodeURIComponent(session.threadId)}/runs/${encodeURIComponent(runId)}/events?since=${since}`,
+            {
+              headers: { Accept: "text/event-stream" },
+              cache: "no-store",
+              signal: session.controller.signal,
+            },
+          );
+
+          if (!response.ok) throw await responseError(response);
+
+          const contentType = response.headers.get("content-type");
+          if (
+            contentType &&
+            !contentType.toLowerCase().includes("text/event-stream")
+          ) {
+            throw new Error(
+              `AgentOS returned an unexpected event stream content type: ${contentType}`,
+            );
+          }
+          if (!response.body) {
+            throw new Error("AgentOS returned an empty event stream.");
+          }
+
+          for await (const frame of readSseFrames(response.body)) {
+            if (session.controller.signal.aborted) return null;
+
+            const event = parseAgentProtocolFrame(frame);
+            const currentState =
+              getConversationRunState(statesRef.current, session.threadId) ??
+              createInitialAgentRunState(session.threadId);
+            if (
+              !shouldApplyProtocolEvent(
+                event,
+                frame,
+                currentState.lastEventSeq,
+                session.seenEvents,
+              )
+            ) {
+              continue;
+            }
+
+            const result = applyAgentProtocolEvent(
+              currentState,
+              event,
+              runId,
+              session.activeMessageId,
+            );
+            session.activeMessageId = result.activeMessageId;
+            updateState(session.threadId, () => ({
+              ...result.state,
+              lastEventSeq:
+                typeof event.seq === "number"
+                  ? Math.max(currentState.lastEventSeq ?? event.seq, event.seq)
+                  : currentState.lastEventSeq,
+            }));
+
+            if (result.terminalStatus) return result.terminalStatus;
+          }
+
+          const latest = statesRef.current[session.threadId];
+          if (latest && isTerminalStatus(latest.status)) return latest.status;
+          lastError = new Error(
+            "The event stream ended before AgentOS reported a terminal run status.",
+          );
+        } catch (error) {
+          if (session.controller.signal.aborted) return null;
+          lastError =
+            error instanceof Error ? error : new Error(errorMessage(error));
+        }
+
+        if (attempt < 4) {
+          try {
+            await waitForRetry(
+              Math.min(500 * 2 ** attempt, 4000),
+              session.controller.signal,
+            );
+          } catch {
+            if (session.controller.signal.aborted) return null;
+          }
+        }
+      }
+
+      if (persistedStatus && isTerminalStatus(persistedStatus)) return null;
+      throw lastError ?? new Error("Could not reconnect to the agent event stream.");
+    },
+    [updateState],
+  );
+
+  const connectExistingRun = useCallback(
+    async (conversationId: string, run: RecentRun) => {
+      if (sessionsRef.current.has(conversationId)) return;
+
+      const status = protocolStatus(run.status);
+      const session: RunSession = {
+        threadId: conversationId,
+        runId: run.id,
+        controller: new AbortController(),
+        seenEvents: seenEventsByRunRef.current.get(run.id) ?? new Set<string>(),
+        activeMessageId: null,
+        cancelWhenStarted: false,
+      };
+      seenEventsByRunRef.current.set(run.id, session.seenEvents);
+      sessionsRef.current.set(conversationId, session);
+
+      updateState(conversationId, (current) => ({
+        ...current,
+        conversationId,
+        runId: run.id,
+        status,
+        error: run.error,
+        cancelRequested: false,
+        activities: [],
+        messages: [],
+        lastEventSeq: null,
+      }));
+
+      try {
+        const terminalStatus = await consumeRunEvents(session, run.id, status);
+        if (terminalStatus === "failed") {
+          updateState(conversationId, (current) => ({
+            ...current,
+            status: "failed",
+            error: current.error ?? run.error ?? "The agent run failed.",
+            cancelRequested: false,
+          }));
+        } else if (
+          terminalStatus === "completed" ||
+          terminalStatus === "interrupted"
+        ) {
+          updateState(conversationId, (current) => ({
+            ...current,
+            status: terminalStatus,
+            error: null,
+            cancelRequested: false,
+          }));
+        } else if (isTerminalStatus(status)) {
+          updateState(conversationId, (current) => ({
+            ...current,
+            status,
+            error: status === "failed" ? run.error : null,
+            cancelRequested: false,
+          }));
+        }
+      } catch (error) {
+        if (!session.controller.signal.aborted) {
+          updateState(conversationId, (current) => ({
+            ...current,
+            error: errorMessage(error),
+          }));
+          toast.error(
+            `Could not reconnect to this conversation's run: ${errorMessage(error)}`,
+          );
+        }
+      } finally {
+        if (sessionsRef.current.get(conversationId) === session) {
+          sessionsRef.current.delete(conversationId);
+        }
+        session.controller.abort();
+      }
+    },
+    [consumeRunEvents, updateState],
+  );
+
+  const restoreConversation = useCallback(
+    async (conversationId: string) => {
+      if (
+        sessionsRef.current.has(conversationId) ||
+        restoringRef.current.has(conversationId)
+      ) {
+        return;
+      }
+
+      const current = statesRef.current[conversationId];
+      if (current?.runId && isTerminalStatus(current.status)) return;
+
+      if (current?.runId && isActiveStatus(current.status)) {
+        const session: RunSession = {
+          threadId: conversationId,
+          runId: current.runId,
+          controller: new AbortController(),
+          seenEvents:
+            seenEventsByRunRef.current.get(current.runId) ?? new Set<string>(),
+          activeMessageId: current.messages.at(-1)?.id ?? null,
+          cancelWhenStarted: false,
+        };
+        seenEventsByRunRef.current.set(current.runId, session.seenEvents);
+        sessionsRef.current.set(conversationId, session);
+        try {
+          const status = await consumeRunEvents(session, current.runId);
+          if (status && isTerminalStatus(status)) {
+            updateState(conversationId, (latest) => ({
+              ...latest,
+              status,
+              cancelRequested: false,
+            }));
+          }
+        } catch (error) {
+          if (!session.controller.signal.aborted) {
+            updateState(conversationId, (latest) => ({
+              ...latest,
+              error: errorMessage(error),
+            }));
+            toast.error(`Could not reconnect to this conversation's run: ${errorMessage(error)}`);
+          }
+        } finally {
+          if (sessionsRef.current.get(conversationId) === session) {
+            sessionsRef.current.delete(conversationId);
+          }
+          session.controller.abort();
+        }
+        return;
+      }
+
+      restoringRef.current.add(conversationId);
+      try {
+        const { runs } = await getRecentRuns(50);
+        if (
+          sessionsRef.current.has(conversationId) ||
+          statesRef.current[conversationId]?.runId
+        ) {
+          return;
+        }
+
+        const run = getLatestConversationRun(runs, conversationId);
+        if (run) await connectExistingRun(conversationId, run);
+      } catch (error) {
+        toast.error(
+          `Could not restore this conversation's run: ${errorMessage(error)}`,
+        );
+      } finally {
+        restoringRef.current.delete(conversationId);
+      }
+    },
+    [connectExistingRun, consumeRunEvents, updateState],
+  );
+
+  const selectConversation = useCallback(
+    (conversationId?: string) => {
+      if (selectedConversationRef.current === conversationId) return;
+
+      selectedConversationRef.current = conversationId;
+      setSelectedConversationId(conversationId);
+      if (conversationId) void restoreConversation(conversationId);
+    },
+    [restoreConversation],
+  );
+
+  useEffect(
+    () => () => {
+      for (const session of sessionsRef.current.values()) {
+        session.controller.abort();
+      }
+      sessionsRef.current.clear();
+    },
+    [],
+  );
+
+  const start = useCallback(
+    async (
+      threadId: string,
+      message: string,
+    ): Promise<RunCompletion | null> => {
+      const existingSession = sessionsRef.current.get(threadId);
+      if (
+        existingSession ||
+        isActiveStatus(
+          statesRef.current[threadId]?.status ??
+            createInitialAgentRunState(threadId).status,
+        )
+      ) {
+        throw new Error("An agent run is already active in this conversation.");
+      }
+
+      if (selectedConversationRef.current !== threadId) {
+        selectConversation(threadId);
+      }
+
+      const session: RunSession = {
+        threadId,
+        runId: null,
+        controller: new AbortController(),
+        seenEvents: new Set(),
+        activeMessageId: null,
+        cancelWhenStarted: false,
+      };
+      sessionsRef.current.set(threadId, session);
+      updateState(threadId, (current) => startAgentRunState(current, threadId));
+
+      try {
+        const runResponse = await startRun(
+          threadId,
+          message,
+          session.controller.signal,
+        );
+        const runId = runResponse.result.runId;
+        session.runId = runId;
+        session.seenEvents =
+          seenEventsByRunRef.current.get(runId) ?? session.seenEvents;
+        seenEventsByRunRef.current.set(runId, session.seenEvents);
+        updateState(threadId, (current) => ({
+          ...current,
+          runId,
+          status: "streaming",
+        }));
+
+        if (session.cancelWhenStarted) {
+          session.cancelWhenStarted = false;
+          await cancelRun(threadId, runId);
+        }
+
+        const terminalStatus = await consumeRunEvents(session, runId);
+        if (terminalStatus === "failed") {
+          const error = statesRef.current[threadId]?.error;
+          throw new Error(error ?? "The agent run failed.");
+        }
+        if (
+          terminalStatus === "completed" ||
+          terminalStatus === "interrupted"
+        ) {
+          return { runId, status: terminalStatus };
+        }
+        return null;
+      } catch (error) {
+        if (session.controller.signal.aborted) return null;
+
+        const messageText = errorMessage(error);
+        updateState(threadId, (current) =>
+          isTerminalStatus(current.status)
+            ? current
+            : {
+                ...current,
+                error: messageText,
+                status: session.runId ? current.status : "failed",
+                cancelRequested: false,
+              },
+        );
+        throw error instanceof Error ? error : new Error(messageText);
+      } finally {
+        if (sessionsRef.current.get(threadId) === session) {
+          sessionsRef.current.delete(threadId);
+        }
+        session.controller.abort();
+      }
+    },
+    [consumeRunEvents, selectConversation, updateState],
+  );
+
+  const cancelActiveRun = useCallback(async () => {
+    const threadId = selectedConversationRef.current;
+    if (!threadId) return false;
+
+    const session = sessionsRef.current.get(threadId);
+    const current = statesRef.current[threadId];
+    if (!current || !isActiveStatus(current.status) || current.cancelRequested) {
+      return false;
+    }
+    if (!current.runId && !session) return false;
+
+    updateState(threadId, (state) => ({ ...state, cancelRequested: true }));
+    if (!current.runId) {
+      if (!session) return false;
+      session.cancelWhenStarted = true;
+      return true;
+    }
+
+    try {
+      await cancelRun(threadId, current.runId);
+      return true;
+    } catch (error) {
+      updateState(threadId, (state) =>
+        isActiveStatus(state.status)
+          ? {
+              ...state,
+              cancelRequested: false,
+              error: errorMessage(error),
+            }
+          : state,
+      );
+      throw error;
+    }
+  }, [updateState]);
+
+  const state =
+    (selectedConversationId
+      ? statesByConversation[selectedConversationId]
+      : undefined) ??
+    createInitialAgentRunState(selectedConversationId ?? null);
+  return {
+    state,
+    selectedConversationId,
+    selectConversation,
+    start,
+    cancelActiveRun,
+  };
 }
