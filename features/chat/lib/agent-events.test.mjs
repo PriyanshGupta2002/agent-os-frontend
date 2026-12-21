@@ -413,3 +413,148 @@ test("failed and interrupted event replays restore their terminal states", () =>
     if (expected === "failed") assert.equal(result.state.error, "Tool failed");
   }
 });
+
+test("tracks approval requests through waiting and resolution", () => {
+  let state = createInitialAgentRunState("conversation-1");
+  state = { ...state, runId: "run-1", status: "streaming" };
+
+  state = applyActivity(state, "approval_required", {
+    approval_id: "approval-1",
+    conversation_id: "conversation-1",
+    provider: "github",
+    integration_name: "Work GitHub",
+    tool_name: "create_issue",
+    summary: "Create a GitHub issue",
+    arguments: { title: "Bug" },
+    allowed_decisions: ["approve", "reject", "respond"],
+    status: "pending",
+  });
+  assert.equal(state.approvals.length, 1);
+  assert.deepEqual(state.approvals[0], {
+    id: "approval-1",
+    runId: "run-1",
+    conversationId: "conversation-1",
+    provider: "github",
+    integrationName: "Work GitHub",
+    toolName: "create_issue",
+    summary: "Create a GitHub issue",
+    arguments: { title: "Bug" },
+    allowedDecisions: ["approve", "reject", "respond"],
+    status: "pending",
+  });
+
+  const lifecycle = parseAgentProtocolFrame(
+    frame("lifecycle", { event: "waiting_approval", run_id: "run-1" }),
+  );
+  const waitingResult = applyAgentProtocolEvent(
+    state,
+    lifecycle,
+    "run-1",
+    null,
+  );
+  assert.equal(waitingResult.state.status, "waiting_approval");
+  assert.equal(waitingResult.terminalStatus, null);
+  state = waitingResult.state;
+
+  state = applyActivity(state, "approval_answered", {
+    approval_id: "approval-1",
+    conversation_id: "conversation-1",
+    status: "answered",
+  });
+  assert.equal(state.approvals[0].status, "answered");
+  assert.equal(state.status, "streaming");
+});
+
+test("keeps the run waiting until every pending approval is resolved", () => {
+  let state = createInitialAgentRunState("conversation-1");
+  state = { ...state, runId: "run-1", status: "waiting_approval" };
+  state = applyActivity(state, "approval_required", {
+    approval_id: "approval-1",
+    conversation_id: "conversation-1",
+    provider: "github",
+    tool_name: "create_issue",
+    allowed_decisions: ["approve", "reject"],
+    status: "pending",
+  });
+  state = applyActivity(state, "approval_required", {
+    approval_id: "approval-2",
+    conversation_id: "conversation-1",
+    provider: "github",
+    tool_name: "update_issue",
+    allowed_decisions: ["approve", "reject"],
+    status: "pending",
+  });
+
+  state = applyActivity(state, "approval_resolved", {
+    approval_id: "approval-1",
+    conversation_id: "conversation-1",
+    status: "approved",
+  });
+  assert.equal(state.status, "waiting_approval");
+
+  state = applyActivity(state, "approval_rejected", {
+    approval_id: "approval-2",
+    conversation_id: "conversation-1",
+    status: "rejected",
+  });
+  assert.equal(state.status, "streaming");
+  assert.deepEqual(
+    state.approvals.map((approval) => approval.status),
+    ["approved", "rejected"],
+  );
+});
+
+test("ignores malformed approval events and ignores stale run approvals", () => {
+  let state = createInitialAgentRunState("conversation-1");
+  state = { ...state, runId: "run-1" };
+  state = applyActivity(state, "approval_required", {
+    approval_id: "approval-1",
+    conversation_id: "conversation-1",
+    provider: "github",
+    tool_name: "create_issue",
+    allowed_decisions: ["approve", "unknown"],
+    status: "pending",
+  });
+  state = applyActivity(state, "approval_required", {
+    approval_id: "approval-2",
+    conversation_id: "conversation-1",
+    provider: "github",
+    status: "pending",
+  });
+  state = applyActivity(state, "approval_resolved", {
+    approval_id: "approval-1",
+    conversation_id: "conversation-1",
+    status: "approved",
+  });
+
+  assert.equal(state.approvals.length, 1);
+  assert.deepEqual(state.approvals[0].allowedDecisions, ["approve"]);
+  assert.equal(state.approvals[0].status, "approved");
+
+  const staleEvent = parseAgentProtocolFrame(
+    frame("activity", {
+      type: "approval_required",
+      run_id: "run-other",
+      approval_id: "approval-stale",
+      conversation_id: "conversation-1",
+      provider: "github",
+      tool_name: "push_files",
+      allowed_decisions: ["approve"],
+      status: "pending",
+    }),
+  );
+  const stale = applyAgentProtocolEvent(
+    state,
+    staleEvent,
+    "run-1",
+    null,
+  ).state;
+  assert.equal(stale.approvals.length, 1);
+});
+
+test("reports waiting approval as a non-terminal live activity state", () => {
+  assert.equal(
+    getCurrentActivityStatus([], "waiting_approval", false),
+    "Waiting for your approval...",
+  );
+});

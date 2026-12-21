@@ -5,7 +5,11 @@ import { toast } from "sonner";
 
 import { getRecentRuns } from "@/features/runs/api/runs.api";
 import type { RecentRun, RunStatus } from "@/features/runs/types/runs.types";
-import { cancelRun, startRun } from "../api/agent-protocol.api";
+import {
+  cancelRun,
+  resolveApproval as resolveToolApproval,
+  startRun,
+} from "../api/agent-protocol.api";
 import {
   applyAgentProtocolEvent,
   createInitialAgentRunState,
@@ -22,6 +26,8 @@ import { readSseFrames } from "../lib/sse";
 import type {
   AgentRunState,
   AgentRunStatus,
+  ApprovalDecision,
+  ToolApprovalStatus,
 } from "../types/agent-protocol.types";
 
 export interface RunCompletion {
@@ -39,7 +45,11 @@ interface RunSession {
 }
 
 function isActiveStatus(status: AgentRunStatus): boolean {
-  return status === "starting" || status === "streaming";
+  return (
+    status === "starting" ||
+    status === "streaming" ||
+    status === "waiting_approval"
+  );
 }
 
 function isTerminalStatus(
@@ -62,6 +72,8 @@ function protocolStatus(status: RunStatus): AgentRunStatus {
       return "starting";
     case "running":
       return "streaming";
+    case "waiting_approval":
+      return "waiting_approval";
     case "completed":
       return "completed";
     case "failed":
@@ -276,6 +288,7 @@ export function useAgentRun() {
         error: run.error,
         cancelRequested: false,
         activities: [],
+        approvals: [],
         messages: [],
         lastEventSeq: null,
       }));
@@ -511,6 +524,48 @@ export function useAgentRun() {
     [consumeRunEvents, selectConversation, updateState],
   );
 
+  const resolveApproval = useCallback(
+    async (
+      approvalId: string,
+      decision: ApprovalDecision,
+      message?: string,
+    ): Promise<void> => {
+      const threadId = selectedConversationRef.current;
+      const current = threadId ? statesRef.current[threadId] : undefined;
+      if (!threadId || !current?.runId) {
+        throw new Error("There is no paused run to respond to.");
+      }
+
+      const updated = await resolveToolApproval(
+        threadId,
+        current.runId,
+        approvalId,
+        decision,
+        message,
+      );
+      const approvalStatus = updated.status as ToolApprovalStatus;
+      updateState(threadId, (state) => {
+        const approvals = state.approvals.map((approval) =>
+          approval.id === approvalId
+            ? { ...approval, status: approvalStatus }
+            : approval,
+        );
+        const hasPending = approvals.some(
+          (approval) => approval.status === "pending",
+        );
+        return {
+          ...state,
+          approvals,
+          status:
+            state.status === "waiting_approval" && !hasPending
+              ? "streaming"
+              : state.status,
+        };
+      });
+    },
+    [updateState],
+  );
+
   const cancelActiveRun = useCallback(async () => {
     const threadId = selectedConversationRef.current;
     if (!threadId) return false;
@@ -557,5 +612,6 @@ export function useAgentRun() {
     selectConversation,
     start,
     cancelActiveRun,
+    resolveApproval,
   };
 }

@@ -28,7 +28,11 @@ function formatDate(value: string) {
 }
 
 function runStatusClass(status: RunStatus) {
-  if (status === "running" || status === "pending") {
+  if (
+    status === "running" ||
+    status === "pending" ||
+    status === "waiting_approval"
+  ) {
     return "bg-primary/10 text-primary";
   }
   if (status === "failed") return "bg-destructive/10 text-destructive";
@@ -117,7 +121,7 @@ export function RunsActivityOverview({ limit = 10 }: { limit?: number }) {
                       <span
                         className={`shrink-0 rounded-full px-2 py-1 text-xs capitalize ${runStatusClass(run.status)}`}
                       >
-                        {run.status}
+                        {run.status.replaceAll("_", " ")}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">

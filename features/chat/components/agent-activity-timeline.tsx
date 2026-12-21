@@ -75,7 +75,10 @@ export function AgentActivityTimeline({
 }: AgentActivityTimelineProps) {
   const [expanded, setExpanded] = useState(false);
   const historyId = useId();
-  const runIsActive = status === "starting" || status === "streaming";
+  const runIsActive =
+    status === "starting" ||
+    status === "streaming" ||
+    status === "waiting_approval";
   const statusText = getCurrentActivityStatus(
     activities,
     status,

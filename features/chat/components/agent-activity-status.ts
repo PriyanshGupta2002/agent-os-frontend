@@ -62,6 +62,9 @@ export function getCurrentActivityStatus(
     (activity) => activity.type === "tool",
   ).length;
 
+  if (status === "waiting_approval") {
+    return "Waiting for your approval...";
+  }
   if (status === "completed") {
     return `Completed · ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`;
   }

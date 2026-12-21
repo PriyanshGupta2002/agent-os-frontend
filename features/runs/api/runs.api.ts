@@ -14,7 +14,14 @@ function isRecentRun(value: unknown): value is RecentRun {
     typeof value.id === "string" &&
     typeof value.conversation_id === "string" &&
     typeof value.conversation_title === "string" &&
-    ["pending", "running", "completed", "failed", "cancelled"].includes(
+    [
+      "pending",
+      "running",
+      "waiting_approval",
+      "completed",
+      "failed",
+      "cancelled",
+    ].includes(
       String(value.status),
     ) &&
     typeof value.created_at === "string" &&

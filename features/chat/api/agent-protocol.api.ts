@@ -11,6 +11,21 @@ export interface CancelRunResponse {
   message: string;
 }
 
+export interface ToolApprovalResponse {
+  approval_id: string;
+  run_id: string;
+  conversation_id: string;
+  provider: string;
+  integration_name: string | null;
+  tool_name: string;
+  summary: string;
+  arguments: Record<string, unknown>;
+  allowed_decisions: string[];
+  status: string;
+  created_at: string;
+  expires_at: string;
+}
+
 async function responseError(
   response: Response,
   fallback: string,
@@ -137,4 +152,44 @@ export async function cancelRun(
     status: "success",
     message: payload.message,
   };
+}
+
+export async function resolveApproval(
+  threadId: string,
+  runId: string,
+  approvalId: string,
+  decision: "approve" | "reject" | "respond",
+  message?: string,
+): Promise<ToolApprovalResponse> {
+  const response = await fetch(
+    `/api/agent-protocol/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        decision,
+        ...(message === undefined ? {} : { message }),
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    throw await responseError(response, "Failed to respond to the approval request.");
+  }
+
+  const payload: unknown = await response.json();
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    !("approval_id" in payload) ||
+    typeof payload.approval_id !== "string" ||
+    !("status" in payload) ||
+    typeof payload.status !== "string"
+  ) {
+    throw new Error("AgentOS returned an invalid approval response.");
+  }
+
+  return payload as ToolApprovalResponse;
 }
