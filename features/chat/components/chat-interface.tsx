@@ -32,6 +32,10 @@ import {
 import { useChatRuntime } from "../contexts/chat-runtime-context";
 import { MessageContent } from "./message-content";
 import { AgentActivityTimeline } from "./agent-activity-timeline";
+import { ToolApprovalCard } from "./tool-approval-card";
+import type {
+  ApprovalDecision,
+} from "../types/agent-protocol.types";
 
 const suggestions = [
   {
@@ -131,7 +135,8 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
   const isActiveRun =
     runtime.run.state.conversationId === viewedConversationId &&
     (runtime.run.state.status === "starting" ||
-      runtime.run.state.status === "streaming");
+      runtime.run.state.status === "streaming" ||
+      runtime.run.state.status === "waiting_approval");
 
   useEffect(() => {
     selectConversation(conversationId);
@@ -262,6 +267,23 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
     }
   }
 
+  async function handleResolveApproval(
+    approvalId: string,
+    decision: ApprovalDecision,
+    message?: string,
+  ) {
+    try {
+      await runtime.run.resolveApproval(approvalId, decision, message);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not respond to the approval request.",
+      );
+      throw error;
+    }
+  }
+
   async function handleCopyMessage(messageId: string, content: string) {
     try {
       await navigator.clipboard.writeText(content);
@@ -326,11 +348,15 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
       : undefined;
   const activityMessageId =
     currentRunAssistantMessageId ?? lastAssistantMessageId;
+  const pendingApprovals =
+    runState?.approvals.filter((approval) => approval.status === "pending") ??
+    [];
   const shouldShowActivity =
     runState &&
     (runState.activities.length > 0 ||
       runState.status === "starting" ||
       runState.status === "streaming" ||
+      runState.status === "waiting_approval" ||
       runState.status === "completed" ||
       runState.status === "failed" ||
       runState.status === "interrupted");
@@ -517,6 +543,20 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
       </div>
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-6">
+        {pendingApprovals.length > 0 && (
+          <div className="mb-3 space-y-2">
+            {pendingApprovals.map((approval) => (
+              <ToolApprovalCard
+                key={approval.id}
+                approval={approval}
+                onResolve={(decision, message) =>
+                  handleResolveApproval(approval.id, decision, message)
+                }
+              />
+            ))}
+          </div>
+        )}
+
         <div className="rounded-2xl border border-border bg-card p-3 shadow-sm">
           <textarea
             value={input}

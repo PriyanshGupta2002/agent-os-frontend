@@ -3,6 +3,9 @@ import type {
   AgentProtocolEvent,
   AgentRunState,
   AgentRunStatus,
+  ApprovalDecision,
+  ToolApproval,
+  ToolApprovalStatus,
 } from "../types/agent-protocol.types";
 import type { SseFrame } from "./sse";
 
@@ -119,6 +122,7 @@ export function createInitialAgentRunState(
     error: null,
     cancelRequested: false,
     activities: [],
+    approvals: [],
     messages: [],
   };
 }
@@ -136,6 +140,7 @@ export function startAgentRunState(
     error: null,
     cancelRequested: false,
     activities: [],
+    approvals: [],
     messages: [],
   };
 }
@@ -220,6 +225,110 @@ function getActivityStatus(
   };
 }
 
+const APPROVAL_EVENT_STATUS: Record<string, ToolApprovalStatus> = {
+  approval_required: "pending",
+  approval_resolved: "approved",
+  approval_answered: "answered",
+  approval_rejected: "rejected",
+  approval_expired: "expired",
+  approval_cancelled: "cancelled",
+};
+
+const APPROVAL_STATUSES: ToolApprovalStatus[] = [
+  "pending",
+  "approved",
+  "rejected",
+  "answered",
+  "expired",
+  "failed",
+  "cancelled",
+];
+
+const APPROVAL_DECISIONS: ApprovalDecision[] = [
+  "approve",
+  "reject",
+  "respond",
+];
+
+function isApprovalEventType(type: unknown): type is string {
+  return (
+    typeof type === "string" && Object.hasOwn(APPROVAL_EVENT_STATUS, type)
+  );
+}
+
+function parseAllowedDecisions(value: unknown): ApprovalDecision[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is ApprovalDecision =>
+      typeof item === "string" &&
+      APPROVAL_DECISIONS.includes(item as ApprovalDecision),
+  );
+}
+
+function parseApprovalStatus(value: unknown): ToolApprovalStatus | null {
+  return typeof value === "string" &&
+    APPROVAL_STATUSES.includes(value as ToolApprovalStatus)
+    ? (value as ToolApprovalStatus)
+    : null;
+}
+
+function applyApprovalEvent(
+  state: AgentRunState,
+  data: Record<string, unknown>,
+  runId: string,
+): AgentRunState {
+  if (typeof data.run_id === "string" && data.run_id !== runId) return state;
+  if (typeof data.approval_id !== "string") return state;
+
+  const id = data.approval_id;
+
+  if (data.type === "approval_required") {
+    if (typeof data.tool_name !== "string") return state;
+    const approval: ToolApproval = {
+      id,
+      runId: typeof data.run_id === "string" ? data.run_id : runId,
+      conversationId:
+        typeof data.conversation_id === "string" ? data.conversation_id : "",
+      provider: typeof data.provider === "string" ? data.provider : "unknown",
+      integrationName:
+        typeof data.integration_name === "string"
+          ? data.integration_name
+          : null,
+      toolName: data.tool_name,
+      summary: typeof data.summary === "string" ? data.summary : "",
+      arguments: isRecord(data.arguments) ? data.arguments : {},
+      allowedDecisions: parseAllowedDecisions(data.allowed_decisions),
+      status: "pending",
+    };
+    const exists = state.approvals.some((item) => item.id === id);
+    return {
+      ...state,
+      approvals: exists
+        ? state.approvals.map((item) => (item.id === id ? approval : item))
+        : [...state.approvals, approval],
+    };
+  }
+
+  const status =
+    parseApprovalStatus(data.status) ??
+    (typeof data.type === "string" ? APPROVAL_EVENT_STATUS[data.type] : undefined);
+  if (!status) return state;
+
+  const approvals = state.approvals.map((item) =>
+    item.id === id ? { ...item, status } : item,
+  );
+  const hasPending = approvals.some((item) => item.status === "pending");
+
+  return {
+    ...state,
+    approvals,
+    status:
+      state.status === "waiting_approval" && !hasPending
+        ? "streaming"
+        : state.status,
+  };
+}
+
 function applyActivityEvent(
   state: AgentRunState,
   event: AgentProtocolEvent,
@@ -227,6 +336,10 @@ function applyActivityEvent(
 ): AgentRunState {
   const data = event.params.data;
   if (typeof data.run_id === "string" && data.run_id !== runId) return state;
+
+  if (isApprovalEventType(data.type)) {
+    return applyApprovalEvent(state, data, runId);
+  }
 
   const type = data.type;
   const timestamp = event.params.timestamp;
@@ -346,6 +459,14 @@ export function applyAgentProtocolEvent(
     if (data.event === "started") {
       return {
         state: { ...state, status: "streaming" },
+        activeMessageId,
+        terminalStatus: null,
+      };
+    }
+
+    if (data.event === "waiting_approval") {
+      return {
+        state: { ...state, status: "waiting_approval" },
         activeMessageId,
         terminalStatus: null,
       };
