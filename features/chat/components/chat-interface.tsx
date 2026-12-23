@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   conversationKeys,
   useConversation,
@@ -72,6 +73,9 @@ interface ChatInterfaceProps {
 
 export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
   const [input, setInput] = useState("");
+  const [provisionalThreadId, setProvisionalThreadId] = useState<string | null>(
+    null,
+  );
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -97,7 +101,13 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
   );
 
   const viewedConversationId =
-    conversationId ?? runtime.run.selectedConversationId;
+    conversationId ??
+    runtime.run.selectedConversationId ??
+    provisionalThreadId ??
+    undefined;
+  const isLoadingConversation = Boolean(
+    conversationId && (isMessagesPending || isConversationPending),
+  );
   const historyMessages = messageHistory?.messages ?? [];
   const pendingMessages = runtime.pendingUserMessages.filter(
     (message) => message.conversationId === viewedConversationId,
@@ -196,12 +206,7 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
 
   async function handleSend() {
     const content = input.trim();
-    if (
-      !content ||
-      createConversationMutation.isPending ||
-      isActiveRun ||
-      (conversationId && isMessagesPending)
-    ) {
+    if (!content || createConversationMutation.isPending || isActiveRun) {
       return;
     }
 
@@ -210,34 +215,47 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
 
     try {
       if (!targetConversationId) {
+        // Optimistic bubble under a provisional id first; retarget it to the
+        // real thread before the route change remounts this component, so
+        // the message survives the remount via the runtime provider.
+        const provisionalId = provisionalThreadId ?? crypto.randomUUID();
+        if (!provisionalThreadId) {
+          setProvisionalThreadId(provisionalId);
+          runtime.addPendingUserMessage(provisionalId, content, 0);
+        } else {
+          const pending = runtime.pendingUserMessages.find(
+            (message) => message.conversationId === provisionalId,
+          );
+          if (pending && pending.content !== content) {
+            runtime.updatePendingUserMessageContent(pending.id, content);
+          }
+        }
         const created = await createConversationMutation.mutateAsync({
           title: content.slice(0, 60),
         });
         targetConversationId = created.id;
+        runtime.retargetPendingUserMessages(provisionalId, targetConversationId);
+        setProvisionalThreadId(null);
         selectConversation(targetConversationId);
         setConversationTitle(created.title);
         router.replace(`/chat/${targetConversationId}`);
       } else {
         selectConversation(targetConversationId);
+        const baselineCount = historyMessages.filter(
+          (message) => message.role === "user" && message.content === content,
+        ).length;
+        runtime.addPendingUserMessage(targetConversationId, content, baselineCount, {
+          baselinePending: isMessagesPending,
+        });
       }
-
-      const baselineCount =
-        targetConversationId === conversationId
-          ? historyMessages.filter(
-              (message) => message.role === "user" && message.content === content,
-            ).length
-          : 0;
-      runtime.addPendingUserMessage(
-        targetConversationId,
-        content,
-        baselineCount,
-      );
 
       await runtime.run.start(targetConversationId, content);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Failed to send message.",
       );
+      // Restore the text so the preserved bubble can be retried as-is.
+      setInput((current) => (current.trim() ? current : content));
     }
 
     if (targetConversationId) {
@@ -368,12 +386,26 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
         onScroll={handleMessagesScroll}
         className="min-h-0 flex-1 overflow-y-auto"
       >
-        {conversationId &&
-          (isMessagesPending || isConversationPending) && (
-            <div className="py-6 text-center text-sm text-muted-foreground">
-              Loading conversation...
+        {isLoadingConversation && messages.length === 0 && (
+          <div
+            className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6"
+            aria-busy="true"
+          >
+            <span className="sr-only" role="status">
+              Loading conversation
+            </span>
+            <div className="flex justify-end">
+              <Skeleton className="h-10 w-48 rounded-2xl" />
             </div>
-          )}
+            <div className="flex justify-start gap-3">
+              <Skeleton className="size-8 shrink-0 rounded-full" />
+              <div className="flex-1 space-y-2 py-1">
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-4 w-1/2" />
+              </div>
+            </div>
+          </div>
+        )}
 
         {conversationId && (isMessagesError || isConversationError) && (
           <div
@@ -384,7 +416,7 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
           </div>
         )}
 
-        {messages.length === 0 ? (
+        {messages.length === 0 && !isLoadingConversation ? (
           <div className="flex flex-1 flex-col items-center justify-center px-4 py-10">
             <div className="mb-6 flex size-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
               <Sparkles className="size-7" />
@@ -588,10 +620,7 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
                 size="icon"
                 onClick={() => void handleSend()}
                 disabled={
-                  !input.trim() ||
-                  createConversationMutation.isPending ||
-                  isActiveRun ||
-                  Boolean(conversationId && isMessagesPending)
+                  !input.trim() || createConversationMutation.isPending || isActiveRun
                 }
                 aria-label="Send message"
               >
