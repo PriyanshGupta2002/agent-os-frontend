@@ -23,13 +23,48 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   );
 
   const addPendingUserMessage = useCallback(
-    (conversationId: string, content: string, baselineCount: number) => {
+    (
+      conversationId: string,
+      content: string,
+      baselineCount: number,
+      options?: { baselinePending?: boolean },
+    ) => {
       const id = crypto.randomUUID();
       setPendingUserMessages((messages) => [
         ...messages,
-        { id, conversationId, content, baselineCount },
+        {
+          id,
+          conversationId,
+          content,
+          baselineCount,
+          baselinePending: options?.baselinePending ?? false,
+        },
       ]);
       return id;
+    },
+    [],
+  );
+
+  const retargetPendingUserMessages = useCallback(
+    (fromConversationId: string, toConversationId: string) => {
+      setPendingUserMessages((messages) =>
+        messages.map((message) =>
+          message.conversationId === fromConversationId
+            ? { ...message, conversationId: toConversationId }
+            : message,
+        ),
+      );
+    },
+    [],
+  );
+
+  const updatePendingUserMessageContent = useCallback(
+    (id: string, content: string) => {
+      setPendingUserMessages((messages) =>
+        messages.map((message) =>
+          message.id === id ? { ...message, content } : message,
+        ),
+      );
     },
     [],
   );
@@ -48,10 +83,26 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
       setPendingUserMessages((pending) => {
         const matchedByBaseline = new Map<string, number>();
-        return pending.filter((message) => {
-          if (message.conversationId !== conversationId) return true;
+        return pending
+          .map((message) => {
+            if (
+              message.conversationId !== conversationId ||
+              !message.baselinePending
+            ) {
+              return message;
+            }
+            return {
+              ...message,
+              baselinePending: false,
+              baselineCount: historyCounts.get(message.content) ?? 0,
+            };
+          })
+          .filter((message) => {
+            if (message.conversationId !== conversationId) return true;
+            // Just-rebased messages have baselineCount == this snapshot's
+            // count, so the check below keeps them for this pass.
 
-          const groupKey = `${message.content}\0${message.baselineCount}`;
+            const groupKey = `${message.content}\0${message.baselineCount}`;
           const matched = matchedByBaseline.get(groupKey) ?? 0;
           const historyCount = historyCounts.get(message.content) ?? 0;
           if (historyCount <= message.baselineCount + matched) return true;
@@ -72,6 +123,8 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         setConversationTitle,
         pendingUserMessages,
         addPendingUserMessage,
+        retargetPendingUserMessages,
+        updatePendingUserMessageContent,
         reconcilePendingUserMessages,
       }}
     >

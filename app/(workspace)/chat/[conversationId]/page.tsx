@@ -1,5 +1,8 @@
-import { Suspense } from "react";
 import { ChatInterface } from "@/features/chat/components/chat-interface";
+
+// Blocking dynamic route: soft navigations keep the current screen mounted
+// until this page is ready, instead of flashing a Suspense fallback.
+export const instant = false;
 
 interface ConversationPageProps {
   params: Promise<{
@@ -7,15 +10,7 @@ interface ConversationPageProps {
   }>;
 }
 
-export default function ConversationPage({ params }: ConversationPageProps) {
-  return (
-    <Suspense fallback={<div>Loading conversation...</div>}>
-      <ConversationContent params={params} />
-    </Suspense>
-  );
-}
-
-async function ConversationContent({ params }: ConversationPageProps) {
+export default async function ConversationPage({ params }: ConversationPageProps) {
   const { conversationId } = await params;
 
   return <ChatInterface conversationId={conversationId} />;

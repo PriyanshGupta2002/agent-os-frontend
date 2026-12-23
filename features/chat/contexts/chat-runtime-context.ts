@@ -8,6 +8,9 @@ export interface PendingUserMessage {
   conversationId: string;
   content: string;
   baselineCount: number;
+  // True while the history snapshot used for baselineCount was unavailable;
+  // the first reconcile after history loads rebases baselineCount to it.
+  baselinePending?: boolean;
 }
 
 export interface ChatRuntimeValue {
@@ -19,7 +22,13 @@ export interface ChatRuntimeValue {
     conversationId: string,
     content: string,
     baselineCount: number,
+    options?: { baselinePending?: boolean },
   ) => string;
+  retargetPendingUserMessages: (
+    fromConversationId: string,
+    toConversationId: string,
+  ) => void;
+  updatePendingUserMessageContent: (id: string, content: string) => void;
   reconcilePendingUserMessages: (
     conversationId: string,
     messages: ConversationMessage[],
