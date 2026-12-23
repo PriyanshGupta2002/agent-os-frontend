@@ -3,6 +3,7 @@ import {
   fetchAuthenticatedBackend,
   proxyAuthenticatedResponse,
 } from "@/lib/server/authenticated-backend-fetch";
+import { forwardIdempotencyKey } from "@/lib/server/proxy-headers";
 
 interface RouteContext {
   params: Promise<{
@@ -20,7 +21,9 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       `/api/v1/agent-protocol/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: forwardIdempotencyKey(request, {
+          "Content-Type": "application/json",
+        }),
         body: JSON.stringify(body),
         signal: request.signal,
       },

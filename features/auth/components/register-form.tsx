@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { isAxiosError } from "axios";
 import { Eye, EyeOff } from "lucide-react";
 
 import { registerSchema, type RegisterFormValues } from "../types/auth.schema";
@@ -74,9 +73,10 @@ export function RegisterForm() {
     );
   };
 
-  const apiError = isAxiosError(registerMutation.error)
-    ? registerMutation.error.response?.data?.detail
-    : undefined;
+  const apiError =
+    registerMutation.error instanceof Error
+      ? registerMutation.error.message
+      : undefined;
 
   return (
     <Card>

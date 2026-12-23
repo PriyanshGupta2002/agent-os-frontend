@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { copyRateLimitHeaders } from "@/lib/server/proxy-headers";
 
 export async function POST(request: Request) {
   const backendUrl = process.env.BACKEND_API_URL;
@@ -26,9 +27,12 @@ export async function POST(request: Request) {
     });
 
     const data = await backendResponse.json();
+    const headers = new Headers();
+    copyRateLimitHeaders(backendResponse.headers, headers);
 
     return NextResponse.json(data, {
       status: backendResponse.status,
+      headers,
     });
   } catch {
     return NextResponse.json(

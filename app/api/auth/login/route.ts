@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { setAuthCookies } from "@/lib/server/authenticated-backend-fetch";
+import { copyRateLimitHeaders } from "@/lib/server/proxy-headers";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -31,6 +32,8 @@ export async function POST(request: Request) {
     });
 
     const data: unknown = await backendResponse.json();
+    const responseHeaders = new Headers();
+    copyRateLimitHeaders(backendResponse.headers, responseHeaders);
 
     if (!backendResponse.ok) {
       const detail =
@@ -39,7 +42,7 @@ export async function POST(request: Request) {
           : "Login failed";
       return NextResponse.json(
         { detail },
-        { status: backendResponse.status },
+        { status: backendResponse.status, headers: responseHeaders },
       );
     }
 
@@ -61,7 +64,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const response = NextResponse.json({ user: data.user });
+    const response = NextResponse.json(
+      { user: data.user },
+      { headers: responseHeaders },
+    );
     setAuthCookies(response, {
       accessToken: data.access_token,
       accessTokenMaxAge: data.expires_in,

@@ -1,3 +1,8 @@
+import { apiError } from "@/lib/api/errors";
+import {
+  clearPendingIdempotencyKey,
+  idempotencyKeyFor,
+} from "@/lib/api/idempotency";
 import type {
   Conversation,
   ConversationCreate,
@@ -18,7 +23,7 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new Error(error?.detail || "Something went wrong");
+    throw apiError(error, "Something went wrong", response.headers);
   }
 
   if (response.status === 204) {
@@ -32,11 +37,26 @@ export function getConversations() {
   return request<Conversation[]>("");
 }
 
-export function createConversation(data: ConversationCreate) {
-  return request<Conversation>("", {
+export async function createConversation(
+  data: ConversationCreate,
+  idempotencyKey?: string,
+): Promise<Conversation> {
+  const slot = "conversations.create";
+  const conversation = await request<Conversation>("", {
     method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKeyFor(
+        slot,
+        JSON.stringify(data),
+        idempotencyKey,
+      ),
+    },
     body: JSON.stringify(data),
   });
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
+  }
+  return conversation;
 }
 
 export function getConversation(conversationId: string) {

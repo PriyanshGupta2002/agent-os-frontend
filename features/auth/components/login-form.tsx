@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { isAxiosError } from "axios";
 import { Eye, EyeOff } from "lucide-react";
 
 import { loginSchema, type LoginFormValues } from "../types/auth.schema";
@@ -68,9 +67,8 @@ export function LoginForm() {
     });
   };
 
-  const apiError = isAxiosError(login.error)
-    ? login.error.response?.data?.detail
-    : undefined;
+  const apiError =
+    login.error instanceof Error ? login.error.message : undefined;
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">

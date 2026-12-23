@@ -3,6 +3,7 @@ import {
   fetchAuthenticatedBackend,
   proxyAuthenticatedResponse,
 } from "@/lib/server/authenticated-backend-fetch";
+import { forwardIdempotencyKey } from "@/lib/server/proxy-headers";
 
 // GET: Fetch conversations
 export async function GET() {
@@ -26,7 +27,9 @@ export async function POST(request: NextRequest) {
     const result = await fetchAuthenticatedBackend("/api/v1/conversations", {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { "Content-Type": "application/json" },
+      headers: forwardIdempotencyKey(request, {
+        "Content-Type": "application/json",
+      }),
     });
     return proxyAuthenticatedResponse(result);
   } catch {

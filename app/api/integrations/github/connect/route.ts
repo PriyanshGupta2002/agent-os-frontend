@@ -4,6 +4,7 @@ import {
   fetchAuthenticatedBackend,
   proxyAuthenticatedResponse,
 } from "@/lib/server/authenticated-backend-fetch";
+import { forwardIdempotencyKey } from "@/lib/server/proxy-headers";
 
 export async function POST(request: NextRequest) {
   try {
@@ -11,6 +12,7 @@ export async function POST(request: NextRequest) {
       "/api/v1/integrations/github/connect",
       {
         method: "POST",
+        headers: forwardIdempotencyKey(request),
         signal: request.signal,
         cache: "no-store",
       },
