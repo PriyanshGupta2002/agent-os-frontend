@@ -1,3 +1,8 @@
+import { apiError } from "@/lib/api/errors";
+import {
+  clearPendingIdempotencyKey,
+  idempotencyKeyFor,
+} from "@/lib/api/idempotency";
 import type {
   CreateIntegrationRequest,
   GithubConnectResponse,
@@ -43,11 +48,11 @@ async function request(
 
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);
-    const detail =
-      isRecord(payload) && typeof payload.detail === "string"
-        ? payload.detail
-        : "The integrations service could not complete this request.";
-    throw new Error(detail);
+    throw apiError(
+      payload,
+      "The integrations service could not complete this request.",
+      response.headers,
+    );
   }
 
   if (response.status === 204) {
@@ -201,21 +206,55 @@ function isIntegrationTool(
 
 export async function createIntegration(
   data: CreateIntegrationRequest,
+  idempotencyKey?: string,
 ): Promise<void> {
+  const slot = "integrations.create";
   await request("", {
     method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKeyFor(
+        slot,
+        JSON.stringify(data),
+        idempotencyKey,
+      ),
+    },
     body: JSON.stringify(data),
   });
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
+  }
 }
 
-export async function deleteIntegration(integrationId: string) {
+export async function deleteIntegration(
+  integrationId: string,
+  idempotencyKey?: string,
+) {
+  const slot = `integrations.delete:${integrationId}`;
   await request(`/${encodeURIComponent(integrationId)}`, {
     method: "DELETE",
+    headers: {
+      "Idempotency-Key": idempotencyKeyFor(slot, integrationId, idempotencyKey),
+    },
   });
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
+  }
 }
 
-export async function startGithubConnection(): Promise<GithubConnectResponse> {
-  const result = await request("/github/connect", { method: "POST" });
+export async function startGithubConnection(
+  idempotencyKey?: string,
+): Promise<GithubConnectResponse> {
+  const slot = "integrations.github.connect";
+  const result = await request("/github/connect", {
+    method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKeyFor(
+        slot,
+        "github-connect",
+        idempotencyKey,
+      ),
+    },
+  });
   if (
     !isRecord(result) ||
     typeof result.integration_id !== "string" ||
@@ -223,6 +262,10 @@ export async function startGithubConnection(): Promise<GithubConnectResponse> {
     result.status !== "pending"
   ) {
     throw new Error("The integrations service returned an invalid connection attempt.");
+  }
+
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
   }
 
   return {

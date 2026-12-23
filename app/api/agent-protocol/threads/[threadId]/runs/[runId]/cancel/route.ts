@@ -3,6 +3,7 @@ import {
   fetchAuthenticatedBackend,
   proxyAuthenticatedResponse,
 } from "@/lib/server/authenticated-backend-fetch";
+import { forwardIdempotencyKey } from "@/lib/server/proxy-headers";
 
 interface RouteContext {
   params: Promise<{
@@ -21,6 +22,7 @@ export async function POST(
       `/api/v1/agent-protocol/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/cancel`,
       {
         method: "POST",
+        headers: forwardIdempotencyKey(request),
         cache: "no-store",
         signal: request.signal,
       },

@@ -4,6 +4,7 @@ import {
   fetchAuthenticatedBackend,
   proxyAuthenticatedResponse,
 } from "@/lib/server/authenticated-backend-fetch";
+import { forwardIdempotencyKey } from "@/lib/server/proxy-headers";
 
 interface RouteContext {
   params: Promise<{ integrationId: string }>;
@@ -17,7 +18,12 @@ async function forwardIntegrationRequest(
   try {
     const result = await fetchAuthenticatedBackend(
       `/api/v1/integrations/${encodeURIComponent(integrationId)}`,
-      { method, signal: request.signal, cache: "no-store" },
+      {
+        method,
+        headers: forwardIdempotencyKey(request),
+        signal: request.signal,
+        cache: "no-store",
+      },
     );
     return proxyAuthenticatedResponse(result);
   } catch (error) {

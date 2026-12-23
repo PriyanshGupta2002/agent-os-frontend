@@ -6,6 +6,7 @@ import {
   ACCESS_TOKEN_COOKIE,
   REFRESH_TOKEN_COOKIE,
 } from "@/lib/auth/cookies";
+import { copyRateLimitHeaders } from "@/lib/server/proxy-headers";
 
 const cookieOptions = {
   httpOnly: true,
@@ -141,6 +142,7 @@ export function proxyAuthenticatedResponse(
   if (contentType && !responseHeaders.has("Content-Type")) {
     responseHeaders.set("Content-Type", contentType);
   }
+  copyRateLimitHeaders(result.response.headers, responseHeaders);
 
   const response = new NextResponse(
     result.response.status === 204 ? null : result.response.body,

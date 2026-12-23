@@ -1,3 +1,10 @@
+import { apiError } from "@/lib/api/errors";
+import {
+  clearPendingIdempotencyKey,
+  idempotencyKeyFor,
+  stableRequestId,
+} from "@/lib/api/idempotency";
+
 export interface StartRunResponse {
   type: "success";
   id: number;
@@ -31,48 +38,37 @@ async function responseError(
   fallback: string,
 ): Promise<Error> {
   const body = await response.text();
+  let payload: unknown = null;
 
   if (body) {
     try {
-      const payload: unknown = JSON.parse(body);
-      if (
-        typeof payload === "object" &&
-        payload !== null &&
-        "detail" in payload &&
-        typeof payload.detail === "string"
-      ) {
-        return new Error(payload.detail);
-      }
-      if (
-        typeof payload === "object" &&
-        payload !== null &&
-        "message" in payload &&
-        typeof payload.message === "string"
-      ) {
-        return new Error(payload.message);
-      }
+      payload = JSON.parse(body) as unknown;
     } catch {
-      return new Error(body);
+      payload = null;
     }
   }
 
-  return new Error(fallback);
+  return apiError(payload, fallback, response.headers);
 }
 
 export async function startRun(
   threadId: string,
   message: string,
   signal?: AbortSignal,
+  idempotencyKey?: string,
 ): Promise<StartRunResponse> {
+  const slot = `run.start:${threadId}`;
+  const requestKey = idempotencyKeyFor(slot, message, idempotencyKey);
   const response = await fetch(
     `/api/agent-protocol/threads/${encodeURIComponent(threadId)}/runs`,
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "Idempotency-Key": requestKey,
       },
       body: JSON.stringify({
-        id: Date.now(),
+        id: stableRequestId(requestKey),
         method: "run.start",
         params: {
           assistantId: "agentos-supervisor",
@@ -111,6 +107,10 @@ export async function startRun(
     throw new Error("AgentOS returned an invalid run-start response.");
   }
 
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
+  }
+
   return {
     type: "success",
     id: payload.id,
@@ -121,13 +121,20 @@ export async function startRun(
 export async function cancelRun(
   threadId: string,
   runId: string,
+  idempotencyKey?: string,
 ): Promise<CancelRunResponse> {
+  const slot = `run.cancel:${threadId}:${runId}`;
   const response = await fetch(
     `/api/agent-protocol/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/cancel`,
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKeyFor(
+          slot,
+          `${threadId}:${runId}`,
+          idempotencyKey,
+        ),
       },
     },
   );
@@ -148,6 +155,10 @@ export async function cancelRun(
     throw new Error("AgentOS returned an invalid cancellation response.");
   }
 
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
+  }
+
   return {
     status: "success",
     message: payload.message,
@@ -160,13 +171,20 @@ export async function resolveApproval(
   approvalId: string,
   decision: "approve" | "reject" | "respond",
   message?: string,
+  idempotencyKey?: string,
 ): Promise<ToolApprovalResponse> {
+  const slot = `approval.resolve:${threadId}:${runId}:${approvalId}`;
   const response = await fetch(
     `/api/agent-protocol/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKeyFor(
+          slot,
+          JSON.stringify({ decision, message: message ?? null }),
+          idempotencyKey,
+        ),
       },
       body: JSON.stringify({
         decision,
@@ -189,6 +207,10 @@ export async function resolveApproval(
     typeof payload.status !== "string"
   ) {
     throw new Error("AgentOS returned an invalid approval response.");
+  }
+
+  if (!idempotencyKey?.trim()) {
+    clearPendingIdempotencyKey(slot);
   }
 
   return payload as ToolApprovalResponse;

@@ -1,3 +1,6 @@
+import { apiError } from "@/lib/api/errors";
+import { clearAllPendingIdempotencyKeys } from "@/lib/api/idempotency";
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -66,7 +69,7 @@ export async function logoutUser(): Promise<void> {
   });
 
   if (!response.ok) {
-    const result: unknown = await response.json();
+    const result: unknown = await response.json().catch(() => null);
     const detail =
       typeof result === "object" &&
       result !== null &&
@@ -76,39 +79,55 @@ export async function logoutUser(): Promise<void> {
         : "Could not log out.";
     throw new Error(detail);
   }
+
+  clearAllPendingIdempotencyKeys();
 }
 
 export async function loginUser(data: LoginRequest) {
-  const response = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(data),
-  });
+  let response: Response;
+  try {
+    response = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(data),
+    });
+  } catch {
+    throw new Error(
+      "Could not reach the authentication service. Please try again.",
+    );
+  }
 
-  const result = await response.json();
+  const result: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {
-    throw new Error(result.detail || "Login failed");
+    throw apiError(result, "Login failed", response.headers);
   }
 
   return result as LoginResponse;
 }
 
 export async function registerUser(data: RegisterRequest) {
-  const response = await fetch("/api/auth/register", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(data),
-  });
+  let response: Response;
+  try {
+    response = await fetch("/api/auth/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(data),
+    });
+  } catch {
+    throw new Error(
+      "Could not reach the authentication service. Please try again.",
+    );
+  }
 
-  const result = await response.json();
+  const result: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {
-    throw new Error(result.detail || "Registration failed");
+    throw apiError(result, "Registration failed", response.headers);
   }
 
   return result as AuthUser;
