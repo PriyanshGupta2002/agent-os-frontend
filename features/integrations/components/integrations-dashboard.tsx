@@ -122,23 +122,6 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
-function parseGithubAuthorizationUrl(value: string | null | undefined) {
-  if (!value) return null;
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "https:") return null;
-    if (
-      parsed.hostname !== "github.com" &&
-      !parsed.hostname.endsWith(".github.com")
-    ) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 function StatusBadge({ status }: { status: string }) {
   const normalized = status.toLowerCase();
   const isPositive = normalized === "connected";
@@ -241,7 +224,6 @@ export function IntegrationsDashboard() {
   const [oauthSession, setOauthSession] = useState<OAuthSession | null>(null);
   const [oauthStarting, setOauthStarting] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
-  const [oauthDialogOpen, setOauthDialogOpen] = useState(false);
   const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Integration | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -262,7 +244,6 @@ export function IntegrationsDashboard() {
     enabled: oauthSession !== null,
     refetchInterval: (query) =>
       isTerminalOAuthStatus(query.state.data?.status) ? false : 1_500,
-    refetchIntervalInBackground: true,
     retry: 1,
   });
   const oauthInProgress =
@@ -276,11 +257,6 @@ export function IntegrationsDashboard() {
           ? "The GitHub authorization expired. Please try again."
           : "GitHub authorization failed. Please try again.")
       : null;
-  const authorizationUrl =
-    oauthQuery.data?.status === "pending"
-      ? (parseGithubAuthorizationUrl(oauthQuery.data.authorization_url)?.toString() ??
-        null)
-      : null;
 
   useEffect(() => {
     const attempt = oauthQuery.data;
@@ -293,21 +269,32 @@ export function IntegrationsDashboard() {
       return;
     }
 
-    const parsedUrl = parseGithubAuthorizationUrl(attempt.authorization_url);
-    navigatedAttemptRef.current = oauthSession.attemptId;
-    if (!parsedUrl) {
+    let authorizationUrl: URL;
+    try {
+      authorizationUrl = new URL(attempt.authorization_url);
+    } catch {
+      authorizationUrl = new URL("https://invalid.local");
+    }
+
+    if (
+      authorizationUrl.protocol !== "https:" ||
+      (authorizationUrl.hostname !== "github.com" &&
+        !authorizationUrl.hostname.endsWith(".github.com"))
+    ) {
       const message = "GitHub returned an invalid authorization URL.";
       popupRef.current?.close();
       popupRef.current = null;
       window.setTimeout(() => {
         setOauthError(message);
+        setOauthSession(null);
         toast.error(message);
       }, 0);
       return;
     }
+
+    navigatedAttemptRef.current = oauthSession.attemptId;
     if (popupRef.current && !popupRef.current.closed) {
-      popupRef.current.location.href = parsedUrl.toString();
-      popupRef.current.focus?.();
+      popupRef.current.location.href = authorizationUrl.toString();
     }
   }, [oauthQuery.data, oauthSession]);
 
@@ -325,7 +312,6 @@ export function IntegrationsDashboard() {
     popupRef.current?.close();
     popupRef.current = null;
     navigatedAttemptRef.current = null;
-    setOauthDialogOpen(false);
 
     if (attempt.status === "connected") {
       toast.success("GitHub connected successfully.");
@@ -344,50 +330,22 @@ export function IntegrationsDashboard() {
     [],
   );
 
-  function openGithubAuthorizationPopup() {
-    const resolvedUrl = authorizationUrl;
-    if (!resolvedUrl) {
-      setOauthError("GitHub authorization is not ready yet. Please wait a moment.");
-      return;
-    }
-    const popup = window.open(
-      resolvedUrl,
-      "agentos-github-oauth",
-      "popup=yes,width=540,height=740,resizable=yes,scrollbars=yes",
-    );
-    if (!popup) {
-      toast.error(
-        "The authorization popup was blocked. Use the fallback link below.",
-      );
-      return;
-    }
-    popupRef.current = popup;
-    popup.focus?.();
-  }
-
   async function handleGithubConnect() {
     if (oauthStarting || oauthInProgress) return;
 
-    setOauthError(null);
-    setOauthDialogOpen(true);
-    setOauthStarting(true);
-    popupRef.current?.close();
     const popup = window.open(
       "about:blank",
-      "agentos-github-oauth",
-      "popup=yes,width=540,height=740,resizable=yes,scrollbars=yes",
+      "_blank",
+      "popup,width=720,height=820",
     );
-    popupRef.current = popup ?? null;
-    if (popup) {
-      try {
-        popup.document.title = "Connecting to GitHub";
-        popup.document.body.textContent = "Preparing GitHub authorization...";
-        popup.document.body.style.fontFamily = "system-ui, sans-serif";
-        popup.document.body.style.padding = "24px";
-      } catch {
-        // Cross-origin or restricted popup documents are left untouched.
-      }
+    if (!popup) {
+      toast.error("Allow pop-ups for this site to connect GitHub.");
+      return;
     }
+
+    popupRef.current = popup;
+    setOauthError(null);
+    setOauthStarting(true);
     try {
       const connection = await startGithubConnection();
       setOauthSession({
@@ -395,7 +353,7 @@ export function IntegrationsDashboard() {
         attemptId: connection.attempt_id,
       });
     } catch (error) {
-      popupRef.current?.close();
+      popup.close();
       popupRef.current = null;
       const message = errorMessage(error, "Could not start GitHub authorization.");
       setOauthError(message);
@@ -528,25 +486,16 @@ export function IntegrationsDashboard() {
                 )}
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {oauthQuery.isError && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void oauthQuery.refetch()}
-                >
-                  <RefreshCw />
-                  Check again
-                </Button>
-              )}
+            {oauthQuery.isError && (
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setOauthDialogOpen(true)}
+                onClick={() => void oauthQuery.refetch()}
               >
-                Show authorization
+                <RefreshCw />
+                Check again
               </Button>
-            </div>
+            )}
           </div>
         )}
 
@@ -984,115 +933,6 @@ export function IntegrationsDashboard() {
               </Button>
             </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={oauthDialogOpen} onOpenChange={setOauthDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <RiGithubLine className="size-5" />
-              Connect GitHub
-            </DialogTitle>
-            <DialogDescription>
-              Authorize AgentOS to access your GitHub repositories. The
-              authorization window opens as a popup so you can stay in the
-              workspace while it completes. If your browser blocked it, use
-              the button below.
-            </DialogDescription>
-          </DialogHeader>
-
-          {oauthError ? (
-            <div className="space-y-4">
-              <p className="text-sm text-destructive" role="alert">
-                {oauthError}
-              </p>
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  onClick={() => setOauthDialogOpen(false)}
-                >
-                  Close
-                </Button>
-                <Button
-                  onClick={() => void handleGithubConnect()}
-                  disabled={oauthStarting}
-                >
-                  {oauthStarting ? (
-                    <LoaderCircle className="animate-spin" />
-                  ) : (
-                    <RefreshCw />
-                  )}
-                  Try again
-                </Button>
-              </DialogFooter>
-            </div>
-          ) : terminalOAuthError || oauthQuery.data?.status === "failed" || oauthQuery.data?.status === "expired" ? (
-            <div className="space-y-4">
-              <p className="text-sm text-destructive" role="alert">
-                {terminalOAuthError ?? "GitHub authorization failed. Please try again."}
-              </p>
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  onClick={() => setOauthDialogOpen(false)}
-                >
-                  Close
-                </Button>
-                <Button
-                  onClick={() => void handleGithubConnect()}
-                  disabled={oauthStarting}
-                >
-                  <RefreshCw />
-                  Try again
-                </Button>
-              </DialogFooter>
-            </div>
-          ) : oauthStarting || !authorizationUrl ? (
-            <div
-              className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground"
-              role="status"
-            >
-              <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
-              Preparing GitHub authorization...
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div
-                className="flex items-center gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm"
-                role="status"
-              >
-                <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
-                <span>
-                  Authorization window opened. If it did not appear, click
-                  Open GitHub popup below; this dialog updates automatically.
-                </span>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-                <Button
-                  variant="outline"
-                  onClick={() => setOauthDialogOpen(false)}
-                >
-                  Close
-                </Button>
-                <Button onClick={openGithubAuthorizationPopup}>
-                  <RiGithubLine />
-                  Open GitHub popup
-                </Button>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Popup blocked or on mobile?{" "}
-                <a
-                  href={authorizationUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-medium text-primary underline underline-offset-2"
-                >
-                  Open GitHub authorization
-                </a>
-              </p>
-            </div>
-          )}
         </DialogContent>
       </Dialog>
 
