@@ -3,12 +3,10 @@
 import { Suspense, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
-  Bot,
   LayoutDashboard,
   MessageSquare,
   Activity,
   Plug,
-  Settings,
   Plus,
   Sparkles,
   MoreHorizontal,
@@ -78,11 +76,6 @@ const navigation = [
     icon: LayoutDashboard,
   },
   {
-    title: "Agents",
-    url: "/agents",
-    icon: Bot,
-  },
-  {
     title: "Runs & Activity",
     url: "/runs",
     icon: Activity,
@@ -91,11 +84,6 @@ const navigation = [
     title: "Integrations",
     url: "/integrations",
     icon: Plug,
-  },
-  {
-    title: "Settings",
-    url: "/settings",
-    icon: Settings,
   },
 ];
 

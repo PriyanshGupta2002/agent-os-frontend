@@ -301,3 +301,58 @@ describe("sending messages", () => {
     );
   });
 });
+
+describe("feedback and usage wiring", () => {
+  it("shows feedback controls only on assistant messages", async () => {
+    const message = (id: string, role: "user" | "assistant", content: string) => ({
+      id,
+      conversation_id: "c1",
+      role,
+      content,
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    stubFetch((url) => {
+      if (url.includes("/feedback")) {
+        return Promise.resolve(Response.json(null));
+      }
+      if (url.includes("/usage/messages")) {
+        return Promise.resolve(
+          Response.json({
+            message_id: "m-assistant",
+            conversation_id: "c1",
+            run_id: null,
+            aggregate_input_tokens: 0,
+            aggregate_output_tokens: 0,
+            aggregate_estimated_usd: null,
+            aggregate_estimated_inr: null,
+            pricing_status: "unpriced",
+            usage_available: false,
+            invocations: [],
+            models: [],
+          }),
+        );
+      }
+      return Promise.resolve(
+        Response.json({
+          id: "c1",
+          user_id: "u1",
+          title: "T",
+          is_archived: false,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        }),
+      );
+    });
+    renderChat("c1", (qc) =>
+      qc.setQueryData(messageKeys.all("c1"), {
+        messages: [message("m-user", "user", "hello there"), message("m-assistant", "assistant", "Hi!")],
+        total: 2,
+      }),
+    );
+
+    expect(await screen.findByText("Hi!")).toBeTruthy();
+    expect(screen.getByText("hello there")).toBeTruthy();
+    const likeButtons = await screen.findAllByRole("button", { name: "Like this response" });
+    expect(likeButtons.length).toBe(1);
+  });
+});
