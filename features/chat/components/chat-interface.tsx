@@ -32,6 +32,8 @@ import {
 } from "../hooks/use-messages";
 import { useChatRuntime } from "../contexts/chat-runtime-context";
 import { MessageContent } from "./message-content";
+import { AssistantFeedback } from "./assistant-feedback";
+import { MessageUsage } from "./message-usage";
 import { AgentActivityTimeline } from "./agent-activity-timeline";
 import { ToolApprovalCard } from "./tool-approval-card";
 import type {
@@ -128,19 +130,25 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
       id: message.id,
       role: message.role,
       content: message.content,
+      persisted: true,
     })),
     ...pendingMessages.map((message) => ({
       id: message.id,
       role: "user" as const,
       content: message.content,
+      persisted: false,
     })),
     ...streamedMessages.map((message) => ({
       id: message.id,
       role: message.role,
       content: message.content,
+      persisted: false,
     })),
   ];
   const lastMessageContent = messages.at(-1)?.content;
+  const latestPersistedAssistantId = [...historyMessages]
+    .reverse()
+    .find((message) => message.role === "assistant")?.id;
 
   const isActiveRun =
     runtime.run.state.conversationId === viewedConversationId &&
@@ -492,11 +500,20 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
                             aria-hidden="true"
                           />
                         )}
-                        <div className="mt-2 flex justify-end">
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          {message.persisted && (
+                            <>
+                              <AssistantFeedback messageId={message.id} />
+                              <MessageUsage
+                                messageId={message.id}
+                                pollUntilAvailable={message.id === latestPersistedAssistantId}
+                              />
+                            </>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon-xs"
-                            className="group cursor-pointer transition-transform duration-150 active:scale-90"
+                            className="group size-7 rounded-full text-muted-foreground transition-transform duration-150 hover:bg-muted hover:text-foreground active:scale-90"
                             onClick={() =>
                               void handleCopyMessage(
                                 message.id,
@@ -511,9 +528,9 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
                             title={isCopied ? "Copied" : "Copy message"}
                           >
                             {isCopied ? (
-                              <Check className="size-4 animate-pulse text-emerald-600" />
+                              <Check className="size-3.5 animate-pulse text-emerald-600" />
                             ) : (
-                              <Copy className="size-4 transition-transform duration-150 group-hover:scale-110" />
+                              <Copy className="size-3.5 transition-transform duration-150 group-hover:scale-110" />
                             )}
                           </Button>
                         </div>

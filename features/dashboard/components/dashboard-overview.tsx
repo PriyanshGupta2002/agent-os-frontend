@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Suspense } from "react";
 import { ArrowRight, Clock3, MessageSquare, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { useConversations } from "@/features/conversations/hooks/use-conversatio
 import type { Conversation } from "@/features/conversations/types/conversations.types";
 import { useRecentRuns } from "@/features/runs/hooks/use-recent-runs";
 import { RunsActivityOverview } from "@/features/runs/components/runs-activity-overview";
+import { UsageDashboard } from "./usage-dashboard";
 
 function getUpdatedTime(conversation: Conversation) {
   const updatedAt = new Date(conversation.updated_at);
@@ -202,6 +204,10 @@ export function DashboardOverview() {
           )}
         </CardContent>
       </Card>
+
+      <Suspense fallback={null}>
+        <UsageDashboard />
+      </Suspense>
 
       <RunsActivityOverview limit={5} />
     </div>
