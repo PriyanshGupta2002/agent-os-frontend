@@ -302,6 +302,11 @@ export function IntegrationsDashboard() {
         setOauthError(message);
         toast.error(message);
       }, 0);
+      return;
+    }
+    if (popupRef.current && !popupRef.current.closed) {
+      popupRef.current.location.href = parsedUrl.toString();
+      popupRef.current.focus?.();
     }
   }, [oauthQuery.data, oauthSession]);
 
@@ -365,6 +370,13 @@ export function IntegrationsDashboard() {
     setOauthError(null);
     setOauthDialogOpen(true);
     setOauthStarting(true);
+    popupRef.current?.close();
+    const popup = window.open(
+      "about:blank",
+      "agentos-github-oauth",
+      "popup=yes,width=540,height=740,resizable=yes,scrollbars=yes",
+    );
+    popupRef.current = popup ?? null;
     try {
       const connection = await startGithubConnection();
       setOauthSession({
@@ -372,6 +384,8 @@ export function IntegrationsDashboard() {
         attemptId: connection.attempt_id,
       });
     } catch (error) {
+      popupRef.current?.close();
+      popupRef.current = null;
       const message = errorMessage(error, "Could not start GitHub authorization.");
       setOauthError(message);
       toast.error(message);
@@ -972,7 +986,8 @@ export function IntegrationsDashboard() {
             <DialogDescription>
               Authorize AgentOS to access your GitHub repositories. The
               authorization window opens as a popup so you can stay in the
-              workspace while it completes.
+              workspace while it completes. If your browser blocked it, use
+              the button below.
             </DialogDescription>
           </DialogHeader>
 
@@ -1038,8 +1053,8 @@ export function IntegrationsDashboard() {
               >
                 <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
                 <span>
-                  Waiting for GitHub authorization. This dialog updates
-                  automatically.
+                  Authorization window opened. If it did not appear, click
+                  Open GitHub popup below; this dialog updates automatically.
                 </span>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
