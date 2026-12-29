@@ -262,6 +262,7 @@ export function IntegrationsDashboard() {
     enabled: oauthSession !== null,
     refetchInterval: (query) =>
       isTerminalOAuthStatus(query.state.data?.status) ? false : 1_500,
+    refetchIntervalInBackground: true,
     retry: 1,
   });
   const oauthInProgress =
@@ -377,6 +378,16 @@ export function IntegrationsDashboard() {
       "popup=yes,width=540,height=740,resizable=yes,scrollbars=yes",
     );
     popupRef.current = popup ?? null;
+    if (popup) {
+      try {
+        popup.document.title = "Connecting to GitHub";
+        popup.document.body.textContent = "Preparing GitHub authorization...";
+        popup.document.body.style.fontFamily = "system-ui, sans-serif";
+        popup.document.body.style.padding = "24px";
+      } catch {
+        // Cross-origin or restricted popup documents are left untouched.
+      }
+    }
     try {
       const connection = await startGithubConnection();
       setOauthSession({
