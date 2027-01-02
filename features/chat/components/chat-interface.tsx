@@ -36,6 +36,14 @@ import { AssistantFeedback } from "./assistant-feedback";
 import { MessageUsage } from "./message-usage";
 import { AgentActivityTimeline } from "./agent-activity-timeline";
 import { ToolApprovalCard } from "./tool-approval-card";
+import {
+  VoiceDictationButton,
+  VoiceDictationPreview,
+  VoiceLanguageSelector,
+} from "./voice-dictation-button";
+import { VoiceRecordingWaveform } from "./voice-recording-waveform";
+import { useVoiceDictation } from "../hooks/use-voice-dictation";
+import { insertTranscriptIntoDraft } from "../lib/tinyasr-protocol";
 import type {
   ApprovalDecision,
 } from "../types/agent-protocol.types";
@@ -97,10 +105,30 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
     isError: isConversationError,
   } = useConversation(conversationId ?? "");
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const dictationAnchorRef = useRef<{
+    start: number;
+    end: number;
+  } | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const copiedResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const voice = useVoiceDictation({
+    onBeforeStart: () => {
+      const textarea = composerInputRef.current;
+      dictationAnchorRef.current = textarea
+        ? { start: textarea.selectionStart, end: textarea.selectionEnd }
+        : null;
+    },
+    onFinalTranscript: (transcript) => {
+      const anchor = dictationAnchorRef.current;
+      dictationAnchorRef.current = null;
+      setInput((current) =>
+        insertTranscriptIntoDraft(current, transcript, anchor ?? undefined),
+      );
+    },
+  });
 
   const viewedConversationId =
     conversationId ??
@@ -607,20 +635,44 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
         )}
 
         <div className="rounded-2xl border border-border bg-card p-3 shadow-sm">
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Message AgentOS..."
-            rows={2}
-            className="w-full resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground"
-            aria-label="Message AgentOS"
-          />
+          <VoiceDictationPreview voice={voice} />
+          <div className="relative">
+            <textarea
+              ref={composerInputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Message AgentOS..."
+              rows={2}
+              className={`w-full resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-muted-foreground ${
+                voice.status === "listening"
+                  ? "invisible pointer-events-none"
+                  : ""
+              }`}
+              aria-label="Message AgentOS"
+              aria-hidden={voice.status === "listening" || undefined}
+              tabIndex={voice.status === "listening" ? -1 : undefined}
+            />
+            {voice.status === "listening" && (
+              <div className="pointer-events-none absolute inset-0">
+                <VoiceRecordingWaveform
+                  analyser={voice.analyser}
+                  language={voice.language}
+                  detectionStatus={voice.detectionStatus}
+                  detectedLanguage={voice.detectedLanguage}
+                  activeLanguage={voice.activeLanguage}
+                />
+              </div>
+            )}
+          </div>
 
           <div className="flex items-center justify-between">
-            <Button variant="ghost" size="icon" disabled>
-              <span className="text-lg">+</span>
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button variant="ghost" size="icon" disabled>
+                <span className="text-lg">+</span>
+              </Button>
+              <VoiceLanguageSelector voice={voice} />
+            </div>
 
             <div className="flex items-center gap-2">
               {isActiveRun && (
@@ -633,11 +685,15 @@ export const ChatInterface = ({ conversationId }: ChatInterfaceProps) => {
                   {runtime.run.state.cancelRequested ? "Stopping..." : "Stop"}
                 </Button>
               )}
+              <VoiceDictationButton voice={voice} />
               <Button
                 size="icon"
                 onClick={() => void handleSend()}
                 disabled={
-                  !input.trim() || createConversationMutation.isPending || isActiveRun
+                  !input.trim() ||
+                  createConversationMutation.isPending ||
+                  isActiveRun ||
+                  voice.isBusy
                 }
                 aria-label="Send message"
               >

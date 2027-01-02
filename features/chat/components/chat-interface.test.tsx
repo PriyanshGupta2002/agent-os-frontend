@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -21,8 +22,30 @@ const mocks = vi.hoisted(() => ({
   }),
 }));
 
+const voiceMock = vi.hoisted(() => ({
+  options: null as
+    | {
+        onBeforeStart?: () => void;
+        onFinalTranscript?: (text: string) => void;
+      }
+    | null,
+  controller: null as ReturnType<
+    typeof import("../hooks/use-voice-dictation").useVoiceDictation
+  > | null,
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mocks.replace, refresh: vi.fn() }),
+}));
+
+vi.mock("../hooks/use-voice-dictation", () => ({
+  useVoiceDictation: (options: {
+    onBeforeStart?: () => void;
+    onFinalTranscript?: (text: string) => void;
+  }) => {
+    voiceMock.options = options;
+    return voiceMock.controller;
+  },
 }));
 
 vi.mock("../hooks/use-agent-run", () => ({
@@ -94,10 +117,34 @@ function renderChat(conversationId?: string, seed?: (qc: QueryClient) => void) {
   return { ...view, rerenderChat: (id: string) => view.rerender(tree(id)) };
 }
 
+function createVoiceController() {
+  return {
+    status: "idle" as const,
+    language: "auto" as const,
+    activeLanguage: null,
+    detectionStatus: "idle" as const,
+    detectedLanguage: null,
+    analyser: null,
+    setLanguage: vi.fn(),
+    partialText: "",
+    progress: null,
+    progressLabel: null,
+    error: null,
+    isBusy: false,
+    start: vi.fn(async () => undefined),
+    stop: vi.fn(async () => undefined),
+    cancel: vi.fn(async () => undefined),
+    retry: vi.fn(async () => undefined),
+    dismissError: vi.fn(),
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.selectedId = null;
   mocks.start.mockResolvedValue({ runId: "run-1", status: "completed" });
+  voiceMock.options = null;
+  voiceMock.controller = createVoiceController();
 });
 
 afterEach(() => {
@@ -354,5 +401,141 @@ describe("feedback and usage wiring", () => {
     expect(screen.getByText("hello there")).toBeTruthy();
     const likeButtons = await screen.findAllByRole("button", { name: "Like this response" });
     expect(likeButtons.length).toBe(1);
+  });
+});
+
+describe("voice dictation composer integration", () => {
+  it("replaces the textarea visually with the waveform while listening and restores the draft", async () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const fetchMock = stubFetch((url) => {
+      if (url.includes("/messages")) {
+        return Promise.resolve(Response.json({ messages: [], total: 0 }));
+      }
+      if (url.includes("/c1")) {
+        return Promise.resolve(
+          Response.json({
+            id: "c1",
+            user_id: "u1",
+            title: "First",
+            is_archived: false,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+        );
+      }
+      return Promise.resolve(Response.json({ messages: [], total: 0 }));
+    });
+    const { rerenderChat } = renderChat("c1", (qc) =>
+      qc.setQueryData(messageKeys.all("c1"), { messages: [], total: 0 }),
+    );
+
+    const textarea = screen.getByLabelText(
+      "Message AgentOS",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Draft stays here" } });
+    await waitFor(() => expect(textarea.value).toBe("Draft stays here"));
+    expect(
+      screen.queryByRole("group", { name: "Voice recording waveform" }),
+    ).toBeNull();
+
+    const analyser = {
+      fftSize: 512,
+      smoothingTimeConstant: 0.75,
+      frequencyBinCount: 128,
+      context: { sampleRate: 48000 },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      getByteFrequencyData: vi.fn((data: Uint8Array) => data.fill(0)),
+    } as unknown as AnalyserNode;
+    voiceMock.controller = {
+      ...createVoiceController(),
+      status: "listening",
+      language: "auto",
+      activeLanguage: "en",
+      detectionStatus: "detecting",
+      analyser,
+      isBusy: true,
+    };
+    rerenderChat("c1");
+
+    const waveform = await screen.findByRole("group", {
+      name: "Voice recording waveform",
+    });
+    expect(waveform.parentElement?.parentElement?.contains(textarea)).toBe(true);
+    expect(waveform.querySelectorAll("[data-waveform-bar]")).toHaveLength(36);
+    expect(textarea.value).toBe("Draft stays here");
+    expect(textarea.className).toContain("invisible");
+    expect(textarea.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByText("Speak now...")).toBeNull();
+    expect(screen.getByText("Detecting language...")).toBeTruthy();
+    expect(screen.getByText("Active model: English")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop voice dictation" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel voice dictation" })).toBeTruthy();
+    expect(screen.getByLabelText("Send message")).toHaveProperty("disabled", true);
+
+    voiceMock.controller = createVoiceController();
+    rerenderChat("c1");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("group", { name: "Voice recording waveform" }),
+      ).toBeNull(),
+    );
+    expect(textarea.className).not.toContain("invisible");
+    expect(textarea.getAttribute("aria-hidden")).toBeNull();
+    expect(textarea.value).toBe("Draft stays here");
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes("/api/agent-protocol"),
+      ),
+    ).toBe(false);
+  });
+
+  it("preserves the draft, can insert at the cursor, and never auto-sends", async () => {
+    const fetchMock = stubFetch((url) => {
+      if (url.includes("/messages")) {
+        return Promise.resolve(Response.json({ messages: [], total: 0 }));
+      }
+      if (url.includes("/c1")) {
+        return Promise.resolve(
+          Response.json({
+            id: "c1",
+            user_id: "u1",
+            title: "First",
+            is_archived: false,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+        );
+      }
+      return Promise.resolve(Response.json({ messages: [], total: 0 }));
+    });
+    renderChat("c1", (qc) =>
+      qc.setQueryData(messageKeys.all("c1"), { messages: [], total: 0 }),
+    );
+
+    const textarea = screen.getByLabelText("Message AgentOS") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Hello world" } });
+    await waitFor(() => expect(textarea.value).toBe("Hello world"));
+    textarea.setSelectionRange(6, 6);
+
+    act(() => {
+      voiceMock.options?.onBeforeStart?.();
+      voiceMock.options?.onFinalTranscript?.("there");
+    });
+
+    expect(textarea.value).toBe("Hello there world");
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes("/api/agent-protocol"),
+      ),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByLabelText("Send message"));
+    await waitFor(() =>
+      expect(mocks.start).toHaveBeenCalledWith("c1", "Hello there world"),
+    );
   });
 });
