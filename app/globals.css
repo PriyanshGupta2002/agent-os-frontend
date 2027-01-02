@@ -128,3 +128,10 @@
     @apply font-mono;
   }
 }
+
+.diagram-svg > svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+}
